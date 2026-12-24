@@ -2479,13 +2479,14 @@ local function createPanels()
 			spin.changed()
 		end)
 
-		local aim = panel(3,"Aimbot",false,0,220,true)
+		local aim = panel(3,"Aimbot",false,0,246,true)
 		aim:binding(aim:check("Aimbot"),"MouseButton2","aimKey","On hotkey",true)
 		aim:range("Aimbot Speed",0.05,1,0.5,0.01)
 		aim:range("Max Distance",100,2500,500,1)
 		aim:choice("Aimbone",{"Head","Torso","HumanoidRootPart","Closest Bone"})
 		aim:check("Team Check")
 		aim:check("Visible Check")
+		aim:check("Silent Aim",false,"aimSilent")
 		local draw = panel(3,"Aimbot Settings",true,0,480)
 		local circle = draw:check("FOV Circle",false,nil,visual.fov)
 		local filled = draw:check("FOV Filled",false,nil,visual.fovFill)
@@ -4422,6 +4423,7 @@ end)
 	local extraChams = fld(4, "Extras", "Chams")
 	local extraSkel  = fld(4, "Extras", "Skeleton")
 	local fullbright = fld(4, "Extras", "Fullbright")
+	local silentAim  = fld(3, "Aimbot", "Silent Aim")
 
 	local noRecoil   = fld(1, "Gun Mods", "No Recoil")
 	local noSpread   = fld(1, "Gun Mods", "No Spread")
@@ -4492,7 +4494,7 @@ end)
 		local probe = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
 		c.char = char
 		c.t = now
-		c.v = probe and canSee(char, probe) or true
+		if probe then c.v = canSee(char, probe) else c.v = true end
 		return c.v
 	end
 
@@ -4562,6 +4564,8 @@ end)
 	local modEntries = { reload = {}, fire = {}, ammo = {} }
 	local modSaved = {}
 	local ammoMetaSaved = {}
+	local modDirty = false
+	local lastFireCount = -1
 	local moduleTables = {}
 	local patched = {}
 	local alive = true
@@ -4874,6 +4878,20 @@ end)
 		if state.fire then applyModGroup("fire") end
 		if state.ammo then applyModGroup("ammo") end
 		if state.reload or state.ammo then enforceAmmo() end
+		if state.fire and #modEntries.fire ~= lastFireCount then
+			lastFireCount = #modEntries.fire
+			local sample = ""
+			local list = modEntries.fire
+			local shown = 0
+			for i = 1, #list do
+				local e = list[i]
+				if e.k == "RPM" and shown < 3 then
+					shown += 1
+					sample = sample .. string.format(" %s->%s", tostring(e.orig), tostring(modTarget(e)))
+				end
+			end
+			print(string.format("[javen.tew] rapid fire entries=%d rpm:%s", lastFireCount, sample))
+		end
 	end
 
 	local function setGroup(group, on)
@@ -4899,6 +4917,7 @@ end)
 				refreshModules()
 				applyModGroup(group)
 				if group == "ammo" or group == "reload" then enforceAmmo() end
+				if group == "fire" or group == "reload" or group == "ammo" then modDirty = true end
 			else
 				restoreModGroup(group)
 				if group == "ammo" or (group == "reload" and not state.ammo) then releaseAmmo() end
@@ -4909,10 +4928,12 @@ end)
 	task.spawn(function()
 		while alive and not unloaded do
 			if weaponStateOn() then
+				modDirty = false
 				rebuild()
-				for _ = 1, 24 do
-					task.wait(0.5)
+				for _ = 1, 48 do
+					task.wait(0.25)
 					if not alive or unloaded then break end
+					if modDirty then modDirty = false; break end
 					if not weaponStateOn() then break end
 				end
 			else
@@ -5367,7 +5388,10 @@ end)
 
 	RunService:BindToRenderStep("javen_tew_aim", Enum.RenderPriority.Last.Value, function(dt)
 		if unloaded then return end
-		if menuOpen or not aimActive() then
+		local silentHeld = silentAim and silentAim.value == true
+			and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+		local active = aimActive() or silentHeld
+		if menuOpen or not active then
 			targetPart = nil
 			aimTargetPos = nil
 			aimCarry = Vector2.new(0, 0)
@@ -5380,7 +5404,7 @@ end)
 		if (not targetPart) or not targetPart.Parent or scanAcc >= 0.035 then
 			scanAcc = 0
 			local useFov = fovCircle and fovCircle.value == true
-			local radius = useFov and ((fovRadius and fovRadius.value) or 120) or math.huge
+			local radius = useFov and ((fovRadius and fovRadius.value) or 120) or (silentHeld and 320 or math.huge)
 			local maxDist = (aimMaxDist and aimMaxDist.value) or 500
 			local bone = (aimBone and aimBone.value) or "Head"
 			targetPart = findTarget(cam, radius, maxDist, bone, aimTeam and aimTeam.value == true, aimVisible and aimVisible.value == true)
@@ -5410,6 +5434,7 @@ end)
 		end
 		local speed = math.clamp((aimSpeed and aimSpeed.value) or 0.5, 0.05, 1)
 		local step = math.clamp(0.18 + speed * 0.74, 0.12, 0.98)
+		if silentHeld and not aimActive() then step = 0.9 end
 		local factor = 1 - (1 - step) ^ (math.max(dt, 1 / 240) * 60)
 		if type(mousemoverel) == "function" then
 			aimCarry += Vector2.new(dx, dy) * factor
