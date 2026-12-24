@@ -11,7 +11,7 @@ local unloaded = false
 local menuOpen = true
 local blurStrength = 14
 local sliderHitbox, protectedPanel, blurPanel
-local blurOn = true
+local blurOn = false
 
 local menuKey = "RightShift"
 
@@ -2437,9 +2437,12 @@ local function createPanels()
 	
 	local spinPreview
 	do
-		local guns = panel(1,"Gun Mods",true,0,74)
+		local guns = panel(1,"Gun Mods",true,0,146)
 		guns:check("No Recoil")
 		guns:check("No Spread")
+		guns:check("No Reload")
+		guns:check("Rapid Fire")
+		guns:check("Infinite Ammo")
 
 		local aa = panel(2,"Anti-Aim",false,0,265)
 		local spin = aa:check("Spinbot")
@@ -2529,6 +2532,14 @@ local function createPanels()
 		limits:check("Distance Limit")
 		limits:range("Max Distance Amount",100,5000,1000,1)
 		limits:check("Team Check",false,"espTeam")
+		local extra = panel(4,"Extras",true,0,136)
+		extra:check("Chams",false,"espChams")
+		extra:check("Skeleton",false,"espSkeleton")
+		extra:check("Fullbright",false,"espFullbright")
+
+		local session = panel(5,"Script",false,112,82)
+		session:action("Unload script",function() window:Unload() end)
+		session:note("Stops all visuals, restores lighting, recoil and removes the menu.",37)
 
 		
 		
@@ -4343,8 +4354,8 @@ end)
 	local KEEP = {
 		[1] = { ["Gun Mods"] = true },
 		[3] = { ["Aimbot"] = true, ["Aimbot Settings"] = true },
-		[4] = { ["Main Visuals"] = true, ["Visual Settings"] = true },
-		[5] = { ["Menu"] = true, ["Appearance"] = true, ["Language"] = true },
+		[4] = { ["Main Visuals"] = true, ["Visual Settings"] = true, ["Extras"] = true },
+		[5] = { ["Menu"] = true, ["Appearance"] = true, ["Language"] = true, ["Script"] = true },
 	}
 	if window.tabs then
 		for idx, tab in pairs(window.tabs) do
@@ -4352,12 +4363,17 @@ end)
 				local allowed = KEEP[idx]
 				for name, sec in pairs(tab.sections) do
 					if sec.frame then
-						sec.frame.Visible = allowed ~= nil and allowed[name] == true
+						if allowed ~= nil and allowed[name] == true then
+							sec.frame.Visible = true
+						else
+							sec.frame:Destroy()
+						end
 					end
 				end
 			end
 		end
 	end
+	uiFx.animated = false
 
 	local W = {}
 	for _, w in ipairs(SkeetWidgets) do
@@ -4403,9 +4419,15 @@ end)
 	local espDistLim = fld(4, "Visual Settings", "Distance Limit")
 	local espMaxDist = fld(4, "Visual Settings", "Max Distance Amount", "range")
 	local espTeam    = fld(4, "Visual Settings", "Team Check")
+	local extraChams = fld(4, "Extras", "Chams")
+	local extraSkel  = fld(4, "Extras", "Skeleton")
+	local fullbright = fld(4, "Extras", "Fullbright")
 
 	local noRecoil   = fld(1, "Gun Mods", "No Recoil")
 	local noSpread   = fld(1, "Gun Mods", "No Spread")
+	local noReload   = fld(1, "Gun Mods", "No Reload")
+	local rapidFire  = fld(1, "Gun Mods", "Rapid Fire")
+	local infAmmo    = fld(1, "Gun Mods", "Infinite Ammo")
 
 	local colorCache = {}
 	local function parseHex(hex)
@@ -4436,15 +4458,42 @@ end)
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.IgnoreWater = true
 	local filterCache = {}
-	local function canSee(char, part)
+	local function canSee(char, probe)
 		local cam = Workspace.CurrentCamera
 		if not cam then return false end
 		local origin = cam.CFrame.Position
 		filterCache[1] = char
 		if LP.Character then filterCache[2] = LP.Character else filterCache[2] = nil end
 		rayParams.FilterDescendantsInstances = filterCache
-		local hit = Workspace:Raycast(origin, part.Position - origin, rayParams)
-		return hit == nil or hit.Instance:IsDescendantOf(char)
+		if probe and probe:IsA("BasePart") then
+			local hit = Workspace:Raycast(origin, probe.Position - origin, rayParams)
+			if hit == nil or hit.Instance:IsDescendantOf(char) then return true end
+		end
+		local head = char:FindFirstChild("Head")
+		if head and head ~= probe and head:IsA("BasePart") then
+			local hit = Workspace:Raycast(origin, head.Position - origin, rayParams)
+			if hit == nil or hit.Instance:IsDescendantOf(char) then return true end
+		end
+		local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+		if torso and torso ~= probe and torso ~= head and torso:IsA("BasePart") then
+			local hit = Workspace:Raycast(origin, torso.Position - origin, rayParams)
+			if hit == nil or hit.Instance:IsDescendantOf(char) then return true end
+		end
+		return false
+	end
+
+	local visCache = {}
+	local VIS_TTL = 0.12
+	local function isVisible(plr, char)
+		local now = os.clock()
+		local c = visCache[plr]
+		if c and c.char == char and now - c.t < VIS_TTL then return c.v end
+		if not c then c = {}; visCache[plr] = c end
+		local probe = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+		c.char = char
+		c.t = now
+		c.v = probe and canSee(char, probe) or true
+		return c.v
 	end
 
 	-- input tracking for the aim binding (UI bindings only activate in Studio)
@@ -4496,7 +4545,7 @@ end)
 		"TEW_TOUCH_RECOIL", "kickY", "kickP", "punch", "Shake",
 	}
 	local SPREAD_KEYS = {
-		"Spread", "HipSpread", "HipSpreadValue", "AimSpread",
+		"Spread", "HipSpread", "HipSpreadValue", "AimSpread", "SpreadHip",
 		"WeaponSpread", "GunSpread", "BulletSpread", "BulletSpreadValue",
 		"SpreadMin", "SpreadMax", "MinSpread", "MaxSpread",
 		"SpreadUp", "SpreadSides", "SpreadX", "SpreadY",
@@ -4507,12 +4556,22 @@ end)
 	}
 	local GROUPS = { recoil = RECOIL_KEYS, spread = SPREAD_KEYS }
 	local DYNAMIC = { kickY = true, kickP = true, punch = true, Shake = true }
-	local state = { recoil = false, spread = false }
+	local state = { recoil = false, spread = false, reload = false, fire = false, ammo = false }
 	local saved = {}
-	local lists = { recoil = {}, spread = {} }
+	local lists = { recoil = {}, spread = {}, ammo = {} }
+	local modEntries = { reload = {}, fire = {}, ammo = {} }
+	local modSaved = {}
+	local ammoMetaSaved = {}
 	local moduleTables = {}
 	local patched = {}
 	local alive = true
+
+	local MOD_PROBE_KEYS = {
+		"Ammo", "CurrentAmmo", "MagAmmo", "Magazine", "Clip", "Mag", "Reserve", "ReserveAmmo",
+		"ReloadTime", "ReloadDelay", "ReloadSpeed", "ReloadDuration", "ReloadRate",
+		"FireRate", "FireDelay", "FireCooldown", "Cooldown", "RoundsPerSecond", "RPM",
+		"FireInterval", "ShotDelay", "BulletInMag", "MaxAmmo", "MagSize", "ClipSize", "AmmoCapacity",
+	}
 
 	local function zeroGroup(t, group)
 		local keys = GROUPS[group]
@@ -4566,10 +4625,197 @@ end)
 		return false
 	end
 
+	local function classifyKey(k)
+		if type(k) ~= "string" then return nil end
+		local l = k:lower()
+		if l:find("reload", 1, true) then
+			if l:find("time", 1, true) or l:find("duration", 1, true) or l:find("delay", 1, true)
+				or l:find("speed", 1, true) or l:find("rate", 1, true) or l:find("mult", 1, true) then
+				return "reload"
+			end
+			return nil
+		end
+		if l:find("ammo", 1, true) or l:find("reserve", 1, true) or l:find("magazine", 1, true)
+			or l:find("bulletinmag", 1, true) or l:find("clip", 1, true) or l == "mag" or l == "mags"
+			or l == "roundspermag" or l == "maxmagazines" or l:find("magsize", 1, true) then
+			return "ammo"
+		end
+		if l:find("firerate", 1, true) or l:find("fire_rate", 1, true) or l:find("firedelay", 1, true)
+			or l:find("fire_delay", 1, true) or l:find("firecooldown", 1, true) or l:find("cooldown", 1, true)
+			or l:find("roundspersec", 1, true) or l:find("fireinterval", 1, true) or l:find("shotdelay", 1, true)
+			or l == "rpm" or l:find("fire rate", 1, true) or l:find("fire delay", 1, true) then
+			return "fire"
+		end
+		return nil
+	end
+
+	local function addModEntry(t, k, group)
+		local orig = rawget(t, k)
+		if type(orig) ~= "number" then return end
+		local ms = modSaved[t]
+		if not ms then ms = {}; modSaved[t] = ms end
+		if ms[k] == nil then ms[k] = orig end
+		local entry = { t = t, k = k, orig = ms[k], group = group }
+		if group == "ammo" then
+			local refill = ms[k]
+			for mk, mv in next, t do
+				if type(mv) == "number" and type(mk) == "string" then
+					local ml = mk:lower()
+					if ml:find("maxammo", 1, true) or ml:find("magsize", 1, true) or ml:find("clipsize", 1, true)
+						or ml:find("ammocap", 1, true) or ml:find("magazine", 1, true) and ml:find("size", 1, true) then
+						if mv > refill then refill = mv end
+					end
+				end
+			end
+			entry.refill = refill
+		end
+		modEntries[group][#modEntries[group] + 1] = entry
+	end
+
+	local function collectMods(t)
+		local count = 0
+		for k, v in next, t do
+			if type(v) == "number" then
+				local group = classifyKey(k)
+				if group then
+					count += 1
+					addModEntry(t, k, group)
+					if count >= 24 then break end
+				end
+			end
+		end
+	end
+
+	local function modTarget(entry)
+		local l = entry.k:lower()
+		if entry.group == "ammo" then
+			-- TEW stores magazine size and spare magazine count in the GunSettings module.
+			if l == "roundspermag" or l:find("clip", 1, true) or l:find("magsize", 1, true)
+				or l:find("magazine", 1, true) and l:find("size", 1, true) then
+				return 999
+			end
+			if l == "mags" or l == "maxmagazines" or l:find("magazine", 1, true) or l:find("reserve", 1, true) then
+				return 999
+			end
+			if entry.refill > 1 then return math.max(entry.refill, 999) end
+			return 999
+		elseif entry.group == "reload" then
+			if l:find("time", 1, true) or l:find("duration", 1, true) or l:find("delay", 1, true) then return 0.001 end
+			if l:find("speed", 1, true) or l:find("rate", 1, true) or l:find("mult", 1, true) then
+				return math.clamp(entry.orig * 8, 8, 20)
+			end
+			return 0.001
+		elseif entry.group == "fire" then
+			if l == "rpm" then
+				-- real TEW field: rounds per minute per weapon, shared module table read by the gun script
+				return math.floor(math.clamp(entry.orig * 4, 400, 1800) + 0.5)
+			end
+			if l:find("delay", 1, true) or l:find("interval", 1, true) or l:find("cooldown", 1, true) or l:find("time", 1, true) then
+				return 0.001
+			end
+			if entry.orig <= 5 then return 0.005 end
+			return math.max(entry.orig * 50, 1000)
+		end
+		return entry.orig
+	end
+
+	local function applyModGroup(group)
+		local list = modEntries[group]
+		for i = 1, #list do
+			local e = list[i]
+			local target = modTarget(e)
+			if rawget(e.t, e.k) ~= target then rawset(e.t, e.k, target) end
+		end
+	end
+
+	local function restoreModGroup(group)
+		local list = modEntries[group]
+		for i = 1, #list do
+			local e = list[i]
+			rawset(e.t, e.k, e.orig)
+		end
+	end
+
+	local function hasModProbe(t)
+		for i = 1, #MOD_PROBE_KEYS do
+			if type(rawget(t, MOD_PROBE_KEYS[i])) == "number" then return true end
+		end
+		return false
+	end
+
+	local function weaponStateOn()
+		return state.recoil or state.spread or state.reload or state.fire or state.ammo
+	end
+
+	-- live per-tool ammo state table: { Magazines = {1=30,...}, MaxMagazines, SelectedMag, RoundsPerMag }
+	local function isLiveAmmoTable(t)
+		return type(rawget(t, "Magazines")) == "table"
+			and rawget(t, "SelectedMag") ~= nil
+			and type(rawget(t, "RoundsPerMag")) == "number"
+	end
+
+	local function enforceAmmo()
+		local wantInfinite = state.ammo
+		local list = lists.ammo
+		if not wantInfinite and not state.reload then return end
+		for i = 1, #list do
+			local t = list[i]
+			local mags = rawget(t, "Magazines")
+			if type(mags) == "table" then
+				local r = rawget(t, "RoundsPerMag")
+				if type(r) ~= "number" or r < 1 then r = 30 end
+				local target = math.max(math.floor(r + 0.5), 999)
+				if wantInfinite then
+					local mm = rawget(t, "MaxMagazines")
+					if type(mm) == "number" and mm < 99 then
+						if ammoMetaSaved[t] == nil then ammoMetaSaved[t] = { MaxMagazines = mm } end
+						rawset(t, "MaxMagazines", 99)
+					end
+					for j = 1, 99 do
+						if rawget(mags, j) ~= target then rawset(mags, j, target) end
+					end
+				else
+					for j, v in next, mags do
+						if type(j) == "number" and type(v) == "number" and v < target then
+							rawset(mags, j, target)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function restoreAmmoMeta()
+		for t, m in pairs(ammoMetaSaved) do
+			pcall(rawset, t, "MaxMagazines", m.MaxMagazines)
+		end
+		ammoMetaSaved = {}
+	end
+
+	local function releaseAmmo()
+		local list = lists.ammo
+		for i = 1, #list do
+			local t = list[i]
+			local mags = rawget(t, "Magazines")
+			if type(mags) == "table" then
+				local r = rawget(t, "RoundsPerMag")
+				if type(r) ~= "number" or r < 1 then r = 30 end
+				local cap = math.floor(r + 0.5)
+				for j, v in next, mags do
+					if type(j) == "number" and type(v) == "number" and v > cap then
+						rawset(mags, j, cap)
+					end
+				end
+			end
+		end
+		restoreAmmoMeta()
+	end
+
 	local function rebuild()
 		refreshModules()
-		local newR, newS = {}, {}
-		local seenR, seenS = {}, {}
+		local newR, newS, newA = {}, {}, {}
+		local seenR, seenS, seenA = {}, {}, {}
+		modEntries.reload, modEntries.fire, modEntries.ammo = {}, {}, {}
 		for i = 1, #moduleTables do
 			local t = moduleTables[i]
 			if state.recoil and not seenR[t] and hasAny(t, RECOIL_KEYS) then
@@ -4578,8 +4824,9 @@ end)
 			if state.spread and not seenS[t] and hasAny(t, SPREAD_KEYS) then
 				seenS[t] = true; newS[#newS + 1] = t
 			end
+			if state.reload or state.fire or state.ammo then collectMods(t) end
 		end
-		if state.recoil or state.spread then
+		if weaponStateOn() then
 			local ok, gc = pcall(getgc, true)
 			if ok and type(gc) == "table" then
 				local wantR, wantS = state.recoil, state.spread
@@ -4605,47 +4852,68 @@ end)
 								end
 							end
 						end
+						if (state.reload or state.fire or state.ammo) and hasModProbe(o) then
+							collectMods(o)
+						end
+						if (state.reload or state.ammo) and not seenA[o] and isLiveAmmoTable(o) then
+							seenA[o] = true; newA[#newA + 1] = o
+						end
 					end
 					if i % 3000 == 0 then task.wait() end
 				end
 			end
 		end
-		lists.recoil, lists.spread = newR, newS
+		lists.recoil, lists.spread, lists.ammo = newR, newS, newA
 		if state.recoil then
 			for i = 1, #newR do zeroGroup(newR[i], "recoil") end
 		end
 		if state.spread then
 			for i = 1, #newS do zeroGroup(newS[i], "spread") end
 		end
+		if state.reload then applyModGroup("reload") end
+		if state.fire then applyModGroup("fire") end
+		if state.ammo then applyModGroup("ammo") end
+		if state.reload or state.ammo then enforceAmmo() end
 	end
 
 	local function setGroup(group, on)
 		on = on == true
 		if state[group] == on then return end
 		state[group] = on
-		if on then
-			refreshModules()
-			for i = 1, #moduleTables do
-				zeroGroup(moduleTables[i], group)
+		if group == "recoil" or group == "spread" then
+			if on then
+				refreshModules()
+				for i = 1, #moduleTables do
+					zeroGroup(moduleTables[i], group)
+				end
+			else
+				for t, m in pairs(saved) do
+					local keys = GROUPS[group]
+					for i = 1, #keys do
+						if m[keys[i]] ~= nil then restoreGroup(t, group); break end
+					end
+				end
 			end
 		else
-			for t, m in pairs(saved) do
-				local keys = GROUPS[group]
-				for i = 1, #keys do
-					if m[keys[i]] ~= nil then restoreGroup(t, group); break end
-				end
+			if on then
+				refreshModules()
+				applyModGroup(group)
+				if group == "ammo" or group == "reload" then enforceAmmo() end
+			else
+				restoreModGroup(group)
+				if group == "ammo" or (group == "reload" and not state.ammo) then releaseAmmo() end
 			end
 		end
 	end
 
 	task.spawn(function()
 		while alive and not unloaded do
-			if state.recoil or state.spread then
+			if weaponStateOn() then
 				rebuild()
-				for _ = 1, 16 do
+				for _ = 1, 24 do
 					task.wait(0.5)
 					if not alive or unloaded then break end
-					if not (state.recoil or state.spread) then break end
+					if not weaponStateOn() then break end
 				end
 			else
 				task.wait(0.25)
@@ -4740,8 +5008,7 @@ end)
 	local HIDDEN_COL = Color3.fromRGB(255, 64, 64)
 	local HIDDEN_FILL = Color3.fromRGB(92, 20, 20)
 	local VISIBLE_COL = Color3.fromRGB(53, 224, 106)
-	local VISIBLE_FILL = Color3.fromRGB(18, 74, 38)
-	local function lerpColor(a, b, t)
+	local VISIBLE_FILL = Color3.fromRGB(18, 74, 38)	local function lerpColor(a, b, t)
 		return Color3.new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t)
 	end
 
@@ -4772,7 +5039,9 @@ end)
 		local trOn = lyTracer and lyTracer.value == true
 
 		local boxCol = hexColor(lyBox)
+		if boxCol == Color3.fromRGB(153, 223, 255) then boxCol = HIDDEN_COL end
 		local fillCol = hexColor(lyBoxFill)
+		if fillCol == Color3.fromRGB(65, 107, 167) then fillCol = HIDDEN_FILL end
 		local hpColBase = hexColor(lyHealth)
 		local hpTxCol = hexColor(lyHealthTx)
 		local nameCol = hexColor(lyName)
@@ -4812,8 +5081,7 @@ end)
 								if minX then
 									local visible = true
 									if visOnly or boxOn or fillOn then
-										local probe = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-										if probe then visible = canSee(char, probe) end
+										visible = isVisible(plr, char)
 									end
 									if visible or not visOnly then
 										local curBox = visible and VISIBLE_COL or boxCol
@@ -4893,6 +5161,160 @@ end)
 				end
 			end
 			if not drawn and s then hideEsp(s) end
+		end
+	end
+
+	local Lighting = game:GetService("Lighting")
+	local chamsOn, chamsState = false, {}
+	local skeletonOn, skelState = false, {}
+	local fullbrightOn, fbSaved = false, nil
+	local R15_BONES = {
+		{"Head","UpperTorso"}, {"UpperTorso","LowerTorso"},
+		{"UpperTorso","LeftUpperArm"}, {"LeftUpperArm","LeftLowerArm"}, {"LeftLowerArm","LeftHand"},
+		{"UpperTorso","RightUpperArm"}, {"RightUpperArm","RightLowerArm"}, {"RightLowerArm","RightHand"},
+		{"LowerTorso","LeftUpperLeg"}, {"LeftUpperLeg","LeftLowerLeg"}, {"LeftLowerLeg","LeftFoot"},
+		{"LowerTorso","RightUpperLeg"}, {"RightUpperLeg","RightLowerLeg"}, {"RightLowerLeg","RightFoot"},
+	}
+	local R6_BONES = {
+		{"Head","Torso"}, {"Torso","Left Arm"}, {"Torso","Right Arm"},
+		{"Torso","Left Leg"}, {"Torso","Right Leg"},
+	}
+	local CH_VIS_FILL = Color3.fromRGB(53, 224, 106)
+	local CH_VIS_OUT = Color3.fromRGB(120, 255, 160)
+	local CH_HID_FILL = Color3.fromRGB(255, 64, 64)
+	local CH_HID_OUT = Color3.fromRGB(255, 130, 130)
+
+	local function setFullbright(on)
+		if on == fullbrightOn then return end
+		fullbrightOn = on
+		if on then
+			if not fbSaved then
+				fbSaved = {
+					Brightness = Lighting.Brightness,
+					Ambient = Lighting.Ambient,
+					OutdoorAmbient = Lighting.OutdoorAmbient,
+					GlobalShadows = Lighting.GlobalShadows,
+					ClockTime = Lighting.ClockTime,
+					ExposureCompensation = Lighting.ExposureCompensation,
+				}
+			end
+			pcall(function()
+				Lighting.Brightness = 2.5
+				Lighting.Ambient = Color3.fromRGB(175, 175, 175)
+				Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190)
+				Lighting.GlobalShadows = false
+				Lighting.ClockTime = 14
+				Lighting.ExposureCompensation = 0.4
+			end)
+		elseif fbSaved then
+			local s = fbSaved
+			pcall(function()
+				Lighting.Brightness = s.Brightness
+				Lighting.Ambient = s.Ambient
+				Lighting.OutdoorAmbient = s.OutdoorAmbient
+				Lighting.GlobalShadows = s.GlobalShadows
+				Lighting.ClockTime = s.ClockTime
+				Lighting.ExposureCompensation = s.ExposureCompensation
+			end)
+			fbSaved = nil
+		end
+	end
+
+	local function renderChams(cam, teamOn)
+		for char, hl in pairs(chamsState) do
+			if not char.Parent or not chamsOn then
+				pcall(hl.Destroy, hl)
+				chamsState[char] = nil
+			end
+		end
+		if not chamsOn then return end
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local plr = players[i]
+			if plr ~= LP and not (teamOn and sameTeam(plr)) then
+				local char = plr.Character
+				if char then
+					local hum = char:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health > 0 then
+						local hl = chamsState[char]
+						if not hl then
+							local ok, inst = pcall(Instance.new, "Highlight")
+							if ok and inst then
+								inst.Name = "javenChams"
+								inst.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+								inst.Adornee = char
+								inst.Parent = char
+								hl = inst
+								chamsState[char] = hl
+							end
+						end
+						if hl then
+							local vis = isVisible(plr, char)
+							local fill = vis and CH_VIS_FILL or CH_HID_FILL
+							local out = vis and CH_VIS_OUT or CH_HID_OUT
+							if hl.FillColor ~= fill then hl.FillColor = fill end
+							if hl.OutlineColor ~= out then hl.OutlineColor = out end
+							if hl.FillTransparency ~= 0.45 then hl.FillTransparency = 0.45 end
+							if hl.OutlineTransparency ~= 0 then hl.OutlineTransparency = 0 end
+							if not hl.Enabled then hl.Enabled = true end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local function renderSkeleton(cam, teamOn)
+		for char, st in pairs(skelState) do
+			if not char.Parent or not skeletonOn then
+				for i = 1, #st.lines do pcall(st.lines[i].Remove, st.lines[i]) end
+				skelState[char] = nil
+			end
+		end
+		if not skeletonOn then return end
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local plr = players[i]
+			if plr ~= LP and not (teamOn and sameTeam(plr)) then
+				local char = plr.Character
+				if char then
+					local hum = char:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health > 0 then
+						local st = skelState[char]
+						if not st then
+							st = { lines = {} }
+							for n = 1, #R15_BONES do
+								local ln = mk("Line", { Thickness = 1.5, Visible = false })
+								if ln then st.lines[n] = ln end
+							end
+							skelState[char] = st
+						end
+						local bones = char:FindFirstChild("UpperTorso") and R15_BONES or R6_BONES
+						local vis = isVisible(plr, char)
+						local col = vis and CH_VIS_OUT or CH_HID_OUT
+						for n = 1, #st.lines do
+							local ln = st.lines[n]
+							if ln then
+								local bone = bones[n]
+								if bone then
+									local a = char:FindFirstChild(bone[1])
+									local b = char:FindFirstChild(bone[2])
+									if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+										local sa, onA = cam:WorldToViewportPoint(a.Position)
+										local sb, onB = cam:WorldToViewportPoint(b.Position)
+										if onA and onB and sa.Z > 0 and sb.Z > 0 then
+											ln.From = Vector2.new(sa.X, sa.Y)
+											ln.To = Vector2.new(sb.X, sb.Y)
+											if ln.Color ~= col then ln.Color = col end
+											if not ln.Visible then ln.Visible = true end
+										elseif ln.Visible then ln.Visible = false end
+									elseif ln.Visible then ln.Visible = false end
+								elseif ln.Visible then ln.Visible = false end
+							end
+						end
+					end
+				end
+			end
 		end
 	end
 
@@ -5014,6 +5436,21 @@ end)
 			for k, v in pairs(m) do pcall(rawset, t, k, v) end
 		end
 		saved = {}
+		for _, group in ipairs({ "reload", "fire", "ammo" }) do
+			local list = modEntries[group]
+			for i = 1, #list do
+				local e = list[i]
+				pcall(rawset, e.t, e.k, e.orig)
+			end
+		end
+		modSaved = {}
+		releaseAmmo()
+		if fullbrightOn or fbSaved then setFullbright(false) end
+		for char, hl in pairs(chamsState) do pcall(hl.Destroy, hl); chamsState[char] = nil end
+		for char, st in pairs(skelState) do
+			for i = 1, #st.lines do pcall(st.lines[i].Remove, st.lines[i]) end
+			skelState[char] = nil
+		end
 		for plr, s in pairs(espBoxes) do destroyEsp(s); espBoxes[plr] = nil end
 		for _, o in ipairs({ fovOutline, fovFillC, snapLine }) do
 			if o then pcall(function() o:Remove() end) end
@@ -5023,6 +5460,7 @@ end)
 	local visualsAcc = 0
 	local recoilAcc = 0
 	local espShown = false
+	local visualInterval = 0.05
 	RunService:BindToRenderStep("javen_tew_visuals", Enum.RenderPriority.Last.Value - 1, function(dt)
 		if unloaded then teardown(); return end
 		local cam = Workspace.CurrentCamera
@@ -5033,6 +5471,16 @@ end)
 		if wantRecoil ~= state.recoil then setGroup("recoil", wantRecoil) end
 		local wantSpread = noSpread and noSpread.value == true
 		if wantSpread ~= state.spread then setGroup("spread", wantSpread) end
+		local wantReload = noReload and noReload.value == true
+		if wantReload ~= state.reload then setGroup("reload", wantReload) end
+		local wantRapid = rapidFire and rapidFire.value == true
+		if wantRapid ~= state.fire then setGroup("fire", wantRapid) end
+		local wantAmmo = infAmmo and infAmmo.value == true
+		if wantAmmo ~= state.ammo then setGroup("ammo", wantAmmo) end
+		chamsOn = extraChams and extraChams.value == true
+		skeletonOn = extraSkel and extraSkel.value == true
+		local wantFb = fullbright and fullbright.value == true
+		if wantFb ~= fullbrightOn then setFullbright(wantFb) end
 		recoilAcc += dt
 		if recoilAcc >= 0.05 then
 			recoilAcc = 0
@@ -5044,11 +5492,18 @@ end)
 				local list = lists.spread
 				for i = 1, #list do zeroGroup(list[i], "spread") end
 			end
+			if state.reload then applyModGroup("reload") end
+			if state.fire then applyModGroup("fire") end
+			if state.ammo then applyModGroup("ammo") end
+			if state.reload or state.ammo then enforceAmmo() end
 		end
 
-		-- FOV circle / fill / snaplines + ESP at 30 Hz, skipped entirely otherwise
+		-- FOV circle / fill / snaplines + ESP at 20 Hz, adaptively slower if the frame is already heavy
+		if dt > 0.024 then visualInterval = 0.1
+		elseif dt > 0.017 then visualInterval = 0.066
+		else visualInterval = 0.05 end
 		visualsAcc += dt
-		if visualsAcc < 0.0333 then return end
+		if visualsAcc < visualInterval then return end
 		visualsAcc = 0
 
 		local vp = cam.ViewportSize
@@ -5097,8 +5552,18 @@ end)
 			for _, s in pairs(espBoxes) do hideEsp(s) end
 			espShown = false
 		end
+		local teamFilter = espTeam and espTeam.value == true
+		renderChams(cam, teamFilter)
+		renderSkeleton(cam, teamFilter)
 	end)
 
-	print("[javen.tew] adapter ready: skeet menu wired -> aim, esp, no recoil, no spread")
+	local origUnload = window.Unload
+	window.Unload = function(self, ...)
+		local r = origUnload(self, ...)
+		teardown()
+		return r
+	end
+
+	print("[javen.tew] adapter ready: skeet menu wired -> aim, esp, no recoil, no spread, chams, skeleton, fullbright, weapon mods")
 end)()
 
