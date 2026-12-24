@@ -1162,7 +1162,7 @@ local palette = {
 
 
 local visual = {
-    name = "F4FAFF", box = "99DFFF", boxFill = "416BA7",
+    name = "F4FAFF", box = "FF4040", boxFill = "5C1414",
     health = "53E9AC", healthText = "C4FFEA", low = "FF586D", mid = "FFC46A",
     distance = "B0C6E5", weapon = "FFE4B8", tracer = "7BDEFF",
     exposed = "55E5CA", exposedEdge = "C1FFF6",
@@ -3256,7 +3256,7 @@ local function createPanels()
 	local effects = panel(5,"Effects",false,104,144)
 	local showKeys = effects:check("Keybind List",true,"keys")
 	local outside = effects:check("Snow Background Effect",false,"snow")
-	local inside = effects:check("Menu Background Snow",true,"flakes")
+	local inside = effects:check("Menu Background Snow",false,"flakes")
 	local hudMotion = effects:check("HUD motion",true,"hudMotion")
 	local function motionChanged() uiFx.animated = hudMotion.value end
 	hudMotion.changed = motionChanged
@@ -3338,8 +3338,8 @@ local function createPanels()
 			end
 		end
 	end
-	local backdrop=snow(overlay,80,1)
-	local snowfall=snow(window.background,35,3)
+	local backdrop=snow(overlay,0,1)
+	local snowfall=snow(window.background,0,3)
 	local binds=drawRect(overlay,18,0,142,#bindings*30,dark)
 	binds.Name="KeybindList"
 	binds.AnchorPoint=Vector2.new(0,1)
@@ -4407,11 +4407,18 @@ end)
 	local noRecoil   = fld(1, "Gun Mods", "No Recoil")
 	local noSpread   = fld(1, "Gun Mods", "No Spread")
 
+	local colorCache = {}
+	local function parseHex(hex)
+		if type(hex) ~= "string" then return Color3.new(1, 1, 1) end
+		local c = colorCache[hex]
+		if c then return c end
+		local ok, v = pcall(Color3.fromHex, hex)
+		if not ok then v = Color3.new(1, 1, 1) end
+		colorCache[hex] = v
+		return v
+	end
 	local function hexColor(f)
-		if f and f.color and type(f.color.value) == "string" then
-			local ok, c = pcall(Color3.fromHex, f.color.value)
-			if ok then return c end
-		end
+		if f and f.color then return parseHex(f.color.value) end
 		return Color3.new(1, 1, 1)
 	end
 
@@ -4428,13 +4435,14 @@ end)
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.IgnoreWater = true
+	local filterCache = {}
 	local function canSee(char, part)
 		local cam = Workspace.CurrentCamera
 		if not cam then return false end
 		local origin = cam.CFrame.Position
-		local filter = { char }
-		if LP.Character then filter[#filter + 1] = LP.Character end
-		rayParams.FilterDescendantsInstances = filter
+		filterCache[1] = char
+		if LP.Character then filterCache[2] = LP.Character else filterCache[2] = nil end
+		rayParams.FilterDescendantsInstances = filterCache
 		local hit = Workspace:Raycast(origin, part.Position - origin, rayParams)
 		return hit == nil or hit.Instance:IsDescendantOf(char)
 	end
@@ -4501,22 +4509,13 @@ end)
 	local DYNAMIC = { kickY = true, kickP = true, punch = true, Shake = true }
 	local state = { recoil = false, spread = false }
 	local saved = {}
-	local liveTables = {}
+	local lists = { recoil = {}, spread = {} }
 	local moduleTables = {}
 	local patched = {}
 	local alive = true
 
-	local function groupHas(t, group)
-		local keys = GROUPS[group]
-		for i = 1, #keys do
-			if type(rawget(t, keys[i])) == "number" then return true end
-		end
-		return false
-	end
-
 	local function zeroGroup(t, group)
 		local keys = GROUPS[group]
-		local n = 0
 		for i = 1, #keys do
 			local k = keys[i]
 			local v = rawget(t, k)
@@ -4526,10 +4525,9 @@ end)
 					if not m then m = {}; saved[t] = m end
 					if m[k] == nil then m[k] = v end
 				end
-				if pcall(rawset, t, k, 0) then n = n + 1 end
+				rawset(t, k, 0)
 			end
 		end
-		return n
 	end
 
 	local function restoreGroup(t, group)
@@ -4539,13 +4537,11 @@ end)
 		for i = 1, #keys do
 			local k = keys[i]
 			if m[k] ~= nil then
-				pcall(rawset, t, k, m[k])
+				rawset(t, k, m[k])
 				m[k] = nil
 			end
 		end
-		local has = false
-		for _ in pairs(m) do has = true; break end
-		if not has then saved[t] = nil end
+		if next(m) == nil then saved[t] = nil end
 	end
 
 	local function refreshModules()
@@ -4558,37 +4554,69 @@ end)
 				if ok and type(res) == "table" then
 					patched[m] = res
 					moduleTables[#moduleTables + 1] = res
-					if state.recoil then zeroGroup(res, "recoil") end
-					if state.spread then zeroGroup(res, "spread") end
 				end
 			end
 		end
 	end
 
+	local function hasAny(t, keys)
+		for i = 1, #keys do
+			if type(rawget(t, keys[i])) == "number" then return true end
+		end
+		return false
+	end
+
 	local function rebuild()
 		refreshModules()
-		local new, set = {}, {}
+		local newR, newS = {}, {}
+		local seenR, seenS = {}, {}
 		for i = 1, #moduleTables do
 			local t = moduleTables[i]
-			if not set[t] then set[t] = true; new[#new + 1] = t end
-		end
-		local ok, gc = pcall(getgc, true)
-		if ok and type(gc) == "table" then
-			for i = 1, #gc do
-				if not alive then return end
-				local o = gc[i]
-				if type(o) == "table" and not set[o] then
-					if groupHas(o, "recoil") or groupHas(o, "spread") then
-						set[o] = true
-						new[#new + 1] = o
-						if state.recoil and groupHas(o, "recoil") then zeroGroup(o, "recoil") end
-						if state.spread and groupHas(o, "spread") then zeroGroup(o, "spread") end
-					end
-				end
-				if i % 6000 == 0 then task.wait() end
+			if state.recoil and not seenR[t] and hasAny(t, RECOIL_KEYS) then
+				seenR[t] = true; newR[#newR + 1] = t
+			end
+			if state.spread and not seenS[t] and hasAny(t, SPREAD_KEYS) then
+				seenS[t] = true; newS[#newS + 1] = t
 			end
 		end
-		liveTables = new
+		if state.recoil or state.spread then
+			local ok, gc = pcall(getgc, true)
+			if ok and type(gc) == "table" then
+				local wantR, wantS = state.recoil, state.spread
+				local rk, sk = RECOIL_KEYS, SPREAD_KEYS
+				local nr, ns = #rk, #sk
+				for i = 1, #gc do
+					if not alive then return end
+					local o = gc[i]
+					if type(o) == "table" then
+						if wantR and not seenR[o] then
+							for j = 1, nr do
+								if type(rawget(o, rk[j])) == "number" then
+									seenR[o] = true; newR[#newR + 1] = o
+									break
+								end
+							end
+						end
+						if wantS and not seenS[o] then
+							for j = 1, ns do
+								if type(rawget(o, sk[j])) == "number" then
+									seenS[o] = true; newS[#newS + 1] = o
+									break
+								end
+							end
+						end
+					end
+					if i % 3000 == 0 then task.wait() end
+				end
+			end
+		end
+		lists.recoil, lists.spread = newR, newS
+		if state.recoil then
+			for i = 1, #newR do zeroGroup(newR[i], "recoil") end
+		end
+		if state.spread then
+			for i = 1, #newS do zeroGroup(newS[i], "spread") end
+		end
 	end
 
 	local function setGroup(group, on)
@@ -4598,23 +4626,30 @@ end)
 		if on then
 			refreshModules()
 			for i = 1, #moduleTables do
-				if groupHas(moduleTables[i], group) then zeroGroup(moduleTables[i], group) end
-			end
-			for i = 1, #liveTables do
-				if groupHas(liveTables[i], group) then zeroGroup(liveTables[i], group) end
+				zeroGroup(moduleTables[i], group)
 			end
 		else
-			for t in pairs(saved) do
-				if groupHas(t, group) then restoreGroup(t, group) end
+			for t, m in pairs(saved) do
+				local keys = GROUPS[group]
+				for i = 1, #keys do
+					if m[keys[i]] ~= nil then restoreGroup(t, group); break end
+				end
 			end
 		end
 	end
 
 	task.spawn(function()
 		while alive and not unloaded do
-			rebuild()
-			if not alive then break end
-			task.wait(6)
+			if state.recoil or state.spread then
+				rebuild()
+				for _ = 1, 16 do
+					task.wait(0.5)
+					if not alive or unloaded then break end
+					if not (state.recoil or state.spread) then break end
+				end
+			else
+				task.wait(0.25)
+			end
 		end
 	end)
 
@@ -4632,67 +4667,66 @@ end)
 	local fovFillC   = mk("Circle", { Thickness = 0, Filled = true, Visible = false })
 	local snapLine   = mk("Line", { Thickness = 1, Visible = false })
 
+	local ESP_FIELDS = { "fill", "box", "hpBg", "hp", "hpTx", "dist", "name", "wpn", "tr" }
 	local espBoxes = {}
-	local function newEsp()
-		return {
-			fill = mk("Square", { Filled = true, Visible = false, Transparency = 0.72 }),
-			box  = mk("Square", { Filled = false, Thickness = 1, Visible = false }),
-			hpBg = mk("Square", { Filled = true, Visible = false, Color = Color3.fromRGB(15, 15, 18), Transparency = 0.2 }),
-			hp   = mk("Square", { Filled = true, Visible = false }),
-			tr   = mk("Line", { Thickness = 1, Visible = false }),
-			name = mk("Text", { Size = 15, Center = true, Outline = true, OutlineColor = Color3.new(0, 0, 0), Visible = false }),
-			dist = mk("Text", { Size = 13, Center = true, Outline = true, OutlineColor = Color3.new(0, 0, 0), Visible = false }),
-			hpTx = mk("Text", { Size = 13, Center = true, Outline = true, OutlineColor = Color3.new(0, 0, 0), Visible = false }),
-			wpn  = mk("Text", { Size = 13, Center = true, Outline = true, OutlineColor = Color3.new(0, 0, 0), Visible = false }),
-		}
+	local function ensure(s, key, class, props)
+		local obj = s[key]
+		if not obj then
+			obj = mk(class, props)
+			s[key] = obj
+		end
+		return obj
 	end
 	local function hideEsp(s)
-		for _, k in ipairs({ "fill", "box", "hpBg", "hp", "tr", "name", "dist", "hpTx", "wpn" }) do
-			if s[k] then s[k].Visible = false end
+		for i = 1, #ESP_FIELDS do
+			local o = s[ESP_FIELDS[i]]
+			if o and o.Visible then o.Visible = false end
 		end
 	end
 	local function destroyEsp(s)
-		for _, k in ipairs({ "fill", "box", "hpBg", "hp", "tr", "name", "dist", "hpTx", "wpn" }) do
-			if s[k] then pcall(function() s[k]:Remove() end) end
+		for i = 1, #ESP_FIELDS do
+			local o = s[ESP_FIELDS[i]]
+			if o then pcall(o.Remove, o) end
 		end
 	end
 
-	local CLOSEST = { "Head", "UpperTorso", "Torso", "HumanoidRootPart", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }
+	local ORDER_CLOSEST = { "Head", "UpperTorso", "Torso", "HumanoidRootPart", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }
+	local ORDER_HEAD = { "Head", "UpperTorso", "HumanoidRootPart" }
+	local ORDER_TORSO = { "Torso", "UpperTorso", "HumanoidRootPart" }
 	local function pickPart(char, bone)
 		local order
-		if bone == "Closest Bone" then
-			order = CLOSEST
-		elseif bone == "Torso" then
-			order = { "Torso", "UpperTorso", "HumanoidRootPart" }
-		elseif bone == "Head" then
-			order = { "Head", "UpperTorso", "HumanoidRootPart" }
-		else
-			order = { bone, "Head", "UpperTorso", "HumanoidRootPart" }
-		end
-		for _, n in ipairs(order) do
-			local p = char:FindFirstChild(n)
+		if bone == "Closest Bone" then order = ORDER_CLOSEST
+		elseif bone == "Torso" then order = ORDER_TORSO
+		elseif bone == "Head" then order = ORDER_HEAD
+		else order = { bone, "Head", "UpperTorso", "HumanoidRootPart" } end
+		for i = 1, #order do
+			local p = char:FindFirstChild(order[i])
 			if p and p:IsA("BasePart") then return p end
 		end
 		return nil
 	end
 
+	local BOX_CORNERS = {
+		Vector3.new(-1, -1, -1), Vector3.new(1, -1, -1),
+		Vector3.new(-1, 1, -1), Vector3.new(1, 1, -1),
+		Vector3.new(-1, -1, 1), Vector3.new(1, -1, 1),
+		Vector3.new(-1, 1, 1), Vector3.new(1, 1, 1),
+	}
 	local function projectBox(cam, cf, size)
 		local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
 		local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
 		local any = false
-		for _, sx in ipairs({ -1, 1 }) do
-			for _, sy in ipairs({ -1, 1 }) do
-				for _, sz in ipairs({ -1, 1 }) do
-					local wp = cf:PointToWorldSpace(Vector3.new(sx * hx, sy * hy, sz * hz))
-					local sp, on = cam:WorldToViewportPoint(wp)
-					if on and sp.Z > 0 then
-						any = true
-						if sp.X < minX then minX = sp.X end
-						if sp.X > maxX then maxX = sp.X end
-						if sp.Y < minY then minY = sp.Y end
-						if sp.Y > maxY then maxY = sp.Y end
-					end
-				end
+		for i = 1, 8 do
+			local c = BOX_CORNERS[i]
+			local wp = cf:PointToWorldSpace(Vector3.new(c.X * hx, c.Y * hy, c.Z * hz))
+			local sp, on = cam:WorldToViewportPoint(wp)
+			if on and sp.Z > 0 then
+				any = true
+				local x, y = sp.X, sp.Y
+				if x < minX then minX = x end
+				if x > maxX then maxX = x end
+				if y < minY then minY = y end
+				if y > maxY then maxY = y end
 			end
 		end
 		if not any then return nil end
@@ -4701,6 +4735,12 @@ end)
 		return minX, minY, maxX, maxY
 	end
 
+	local LOW_COL = Color3.fromRGB(255, 70, 70)
+	local HIGH_COL = Color3.fromRGB(70, 225, 95)
+	local HIDDEN_COL = Color3.fromRGB(255, 64, 64)
+	local HIDDEN_FILL = Color3.fromRGB(92, 20, 20)
+	local VISIBLE_COL = Color3.fromRGB(53, 224, 106)
+	local VISIBLE_FILL = Color3.fromRGB(18, 74, 38)
 	local function lerpColor(a, b, t)
 		return Color3.new(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t)
 	end
@@ -4731,6 +4771,22 @@ end)
 		local wpnOn = lyWeapon and lyWeapon.value == true
 		local trOn = lyTracer and lyTracer.value == true
 
+		local boxCol = hexColor(lyBox)
+		local fillCol = hexColor(lyBoxFill)
+		local hpColBase = hexColor(lyHealth)
+		local hpTxCol = hexColor(lyHealthTx)
+		local nameCol = hexColor(lyName)
+		local distCol = hexColor(lyDistance)
+		local wpnCol = hexColor(lyWeapon)
+		local trCol = hexColor(lyTracer)
+
+		local vpX, vpY = vp.X, vp.Y
+		local mouseX, mouseY
+		if trOn and org == "Mouse" then
+			local m = UIS:GetMouseLocation()
+			mouseX, mouseY = m.X, m.Y
+		end
+
 		for plr, s in pairs(espBoxes) do
 			if typeof(plr) ~= "Instance" or not plr.Parent then
 				destroyEsp(s)
@@ -4738,10 +4794,9 @@ end)
 			end
 		end
 
-		local lowCol = Color3.fromRGB(255, 70, 70)
-		local highCol = Color3.fromRGB(70, 225, 95)
-
-		for _, plr in ipairs(Players:GetPlayers()) do
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local plr = players[i]
 			local s = espBoxes[plr]
 			local drawn = false
 			if plr ~= LP and not (teamOn and sameTeam(plr)) then
@@ -4749,101 +4804,86 @@ end)
 				if char then
 					local hum = char:FindFirstChildOfClass("Humanoid")
 					if hum and hum.Health > 0 then
-						local okb, cf, size = pcall(function() return char:GetBoundingBox() end)
+						local okb, cf, size = pcall(char.GetBoundingBox, char)
 						if okb and cf and size then
 							local dist = (cf.Position - camPos).Magnitude
-							local within = not (limit and dist > maxD)
-							if within then
-								local box = nil
+							if not (limit and dist > maxD) then
 								local minX, minY, maxX, maxY = projectBox(cam, cf, size)
-								local visible = true
 								if minX then
-									local probe = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-									if visOnly and probe then visible = canSee(char, probe) end
-									if not visOnly or visible then
-										if not s then
-											s = newEsp()
-											espBoxes[plr] = s
-										end
+									local visible = true
+									if visOnly or boxOn or fillOn then
+										local probe = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+										if probe then visible = canSee(char, probe) end
+									end
+									if visible or not visOnly then
+										local curBox = visible and VISIBLE_COL or boxCol
+										local curFill = visible and VISIBLE_FILL or fillCol
+										if not s then s = {}; espBoxes[plr] = s end
 										local bw, bh = maxX - minX, maxY - minY
 										local cx, cy = (minX + maxX) * 0.5, (minY + maxY) * 0.5
 										if fillOn then
-											s.fill.Position = Vector2.new(minX, minY)
-											s.fill.Size = Vector2.new(bw, bh)
-											s.fill.Color = hexColor(lyBoxFill)
-											s.fill.Visible = true
-										else
-											s.fill.Visible = false
-										end
+											local o = s.fill
+											if not o then o = mk("Square"); if o then o.Filled = true; o.Transparency = 0.72; s.fill = o end end
+											if o then o.Position = Vector2.new(minX, minY); o.Size = Vector2.new(bw, bh); if o.Color ~= curFill then o.Color = curFill end; if not o.Visible then o.Visible = true end end
+										elseif s.fill and s.fill.Visible then s.fill.Visible = false end
 										if boxOn then
-											s.box.Position = Vector2.new(minX, minY)
-											s.box.Size = Vector2.new(bw, bh)
-											s.box.Color = hexColor(lyBox)
-											s.box.Visible = true
-										else
-											s.box.Visible = false
-										end
-										local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-										local hcol = dyn and lerpColor(lowCol, highCol, frac) or hexColor(lyHealth)
+											local o = s.box
+											if not o then o = mk("Square"); if o then o.Filled = false; o.Thickness = 1; s.box = o end end
+											if o then o.Position = Vector2.new(minX, minY); o.Size = Vector2.new(bw, bh); if o.Color ~= curBox then o.Color = curBox end; if not o.Visible then o.Visible = true end end
+										elseif s.box and s.box.Visible then s.box.Visible = false end
 										if hpOn then
-											local bx = minX - 7
-											s.hpBg.Position = Vector2.new(bx, minY)
-											s.hpBg.Size = Vector2.new(4, bh)
-											s.hpBg.Visible = true
-											local fh = bh * frac
-											s.hp.Position = Vector2.new(bx, maxY - fh)
-											s.hp.Size = Vector2.new(4, math.max(fh, 0))
-											s.hp.Color = hcol
-											s.hp.Visible = true
+											local bg = s.hpBg
+											if not bg then bg = mk("Square"); if bg then bg.Filled = true; bg.Color = Color3.fromRGB(15, 15, 18); bg.Transparency = 0.2; s.hpBg = bg end end
+											local hp = s.hp
+											if not hp then hp = mk("Square"); if hp then hp.Filled = true; s.hp = hp end end
+											local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+											local hcol = dyn and lerpColor(LOW_COL, HIGH_COL, frac) or hpColBase
+											if bg then local bx = minX - 7; bg.Position = Vector2.new(bx, minY); bg.Size = Vector2.new(4, math.max(bh, 0)); if not bg.Visible then bg.Visible = true end end
+											if hp then local bx = minX - 7; local fh = bh * frac; hp.Position = Vector2.new(bx, maxY - fh); hp.Size = Vector2.new(4, math.max(fh, 0)); if hp.Color ~= hcol then hp.Color = hcol end; if not hp.Visible then hp.Visible = true end end
 										else
-											s.hpBg.Visible = false
-											s.hp.Visible = false
+											if s.hpBg and s.hpBg.Visible then s.hpBg.Visible = false end
+											if s.hp and s.hp.Visible then s.hp.Visible = false end
 										end
 										if hpTxOn then
-											s.hpTx.Text = string.format("%d", math.floor(hum.Health + 0.5))
-											s.hpTx.Position = Vector2.new(minX - 17, cy)
-											s.hpTx.Color = hexColor(lyHealthTx)
-											s.hpTx.Visible = true
-										else
-											s.hpTx.Visible = false
-										end
+											local o = s.hpTx
+											if not o then o = mk("Text"); if o then o.Size = 13; o.Center = true; o.Outline = true; o.OutlineColor = Color3.new(0, 0, 0); o.Visible = false; s.hpTx = o end end
+											if o then o.Text = tostring(math.floor(hum.Health + 0.5)); o.Position = Vector2.new(minX - 17, cy); if o.Color ~= hpTxCol then o.Color = hpTxCol end; if not o.Visible then o.Visible = true end end
+										elseif s.hpTx and s.hpTx.Visible then s.hpTx.Visible = false end
 										if nameOn then
-											s.name.Text = plr.DisplayName
-											s.name.Position = Vector2.new(cx, minY - 14)
-											s.name.Color = hexColor(lyName)
-											s.name.Visible = true
-										else
-											s.name.Visible = false
-										end
+											local o = s.name
+											if not o then o = mk("Text"); if o then o.Size = 15; o.Center = true; o.Outline = true; o.OutlineColor = Color3.new(0, 0, 0); o.Visible = false; s.name = o end end
+											if o then o.Text = plr.DisplayName; o.Position = Vector2.new(cx, minY - 14); if o.Color ~= nameCol then o.Color = nameCol end; if not o.Visible then o.Visible = true end end
+										elseif s.name and s.name.Visible then s.name.Visible = false end
 										if distOn then
-											s.dist.Text = string.format("%d studs", math.floor(dist + 0.5))
-											s.dist.Position = Vector2.new(cx, maxY + 12)
-											s.dist.Color = hexColor(lyDistance)
-											s.dist.Visible = true
-										else
-											s.dist.Visible = false
-										end
+											local o = s.dist
+											if not o then o = mk("Text"); if o then o.Size = 13; o.Center = true; o.Outline = true; o.OutlineColor = Color3.new(0, 0, 0); o.Visible = false; s.dist = o end end
+											if o then o.Text = string.format("%d studs", math.floor(dist + 0.5)); o.Position = Vector2.new(cx, maxY + 12); if o.Color ~= distCol then o.Color = distCol end; if not o.Visible then o.Visible = true end end
+										elseif s.dist and s.dist.Visible then s.dist.Visible = false end
 										if wpnOn then
-											local tool = char:FindFirstChildOfClass("Tool")
-											s.wpn.Text = tool and tool.Name or ""
-											s.wpn.Position = Vector2.new(cx, maxY + 26)
-											s.wpn.Color = hexColor(lyWeapon)
-											s.wpn.Visible = true
-										else
-											s.wpn.Visible = false
-										end
+											local o = s.wpn
+											if not o then o = mk("Text"); if o then o.Size = 13; o.Center = true; o.Outline = true; o.OutlineColor = Color3.new(0, 0, 0); o.Visible = false; s.wpn = o end end
+											if o then
+												local tool = char:FindFirstChildOfClass("Tool")
+												o.Text = tool and tool.Name or ""
+												o.Position = Vector2.new(cx, maxY + 26)
+												if o.Color ~= wpnCol then o.Color = wpnCol end
+												if not o.Visible then o.Visible = true end
+											end
+										elseif s.wpn and s.wpn.Visible then s.wpn.Visible = false end
 										if trOn then
-											local fx, fy
-											if org == "Top" then fx, fy = vp.X * 0.5, 0
-											elseif org == "Mouse" then local m = UIS:GetMouseLocation(); fx, fy = m.X, m.Y
-											else fx, fy = vp.X * 0.5, vp.Y end
-											s.tr.From = Vector2.new(fx, fy)
-											s.tr.To = Vector2.new(cx, maxY)
-											s.tr.Color = hexColor(lyTracer)
-											s.tr.Visible = true
-										else
-											s.tr.Visible = false
-										end
+											local o = s.tr
+											if not o then o = mk("Line"); if o then o.Thickness = 1; o.Visible = false; s.tr = o end end
+											if o then
+												local fx, fy
+												if org == "Top" then fx, fy = vpX * 0.5, 0
+												elseif org == "Mouse" then fx, fy = mouseX or vpX * 0.5, mouseY or vpY * 0.5
+												else fx, fy = vpX * 0.5, vpY end
+												o.From = Vector2.new(fx, fy)
+												o.To = Vector2.new(cx, maxY)
+												if o.Color ~= trCol then o.Color = trCol end
+												if not o.Visible then o.Visible = true end
+											end
+										elseif s.tr and s.tr.Visible then s.tr.Visible = false end
 										drawn = true
 									end
 								end
@@ -4856,13 +4896,19 @@ end)
 		end
 	end
 
-	-- aim target search
+	-- aim target search: 20 Hz scan, cached part, wall-proof fallback (visible preferred, occluded still targeted)
+	local targetPart = nil
+	local scanAcc = 0
 	local function findTarget(cam, radius, maxDist, bone, teamOn, visOn)
 		local vp = cam.ViewportSize
 		local cx, cy = vp.X * 0.5, vp.Y * 0.5
 		local camPos = cam.CFrame.Position
-		local best, bestScore = nil, math.huge
-		for _, plr in ipairs(Players:GetPlayers()) do
+		local r2 = radius * radius
+		local bestAny, bestAnyScore = nil, math.huge
+		local bestVis, bestVisScore = nil, math.huge
+		local players = Players:GetPlayers()
+		for i = 1, #players do
+			local plr = players[i]
 			if plr ~= LP and not (teamOn and sameTeam(plr)) then
 				local char = plr.Character
 				if char then
@@ -4872,16 +4918,18 @@ end)
 						if part then
 							local sp, on = cam:WorldToViewportPoint(part.Position)
 							if on and sp.Z > 0 then
-								local d2 = (Vector2.new(sp.X - cx, sp.Y - cy)).Magnitude
-								if d2 <= radius then
+								local dx, dy = sp.X - cx, sp.Y - cy
+								local d2 = dx * dx + dy * dy
+								if d2 <= r2 then
 									local dist = (part.Position - camPos).Magnitude
 									if dist <= maxDist then
-										if (not visOn) or canSee(char, part) then
-											local score = d2
-											if score < bestScore then
-												bestScore = score
-												best = { pos = part.Position, part = part, plr = plr }
-											end
+										if d2 < bestAnyScore then
+											bestAnyScore = d2
+											bestAny = part
+										end
+										if visOn and d2 < bestVisScore and canSee(char, part) then
+											bestVisScore = d2
+											bestVis = part
 										end
 									end
 								end
@@ -4891,32 +4939,47 @@ end)
 				end
 			end
 		end
-		return best
+		if visOn and bestVis then return bestVis end
+		return bestAny
 	end
 
 	RunService:BindToRenderStep("javen_tew_aim", Enum.RenderPriority.Last.Value, function(dt)
 		if unloaded then return end
-		aimTargetPos = nil
 		if menuOpen or not aimActive() then
+			targetPart = nil
+			aimTargetPos = nil
 			aimCarry = Vector2.new(0, 0)
+			scanAcc = 0
 			return
 		end
 		local cam = Workspace.CurrentCamera
 		if not cam then return end
-		local useFov = fovCircle and fovCircle.value == true
-		local radius = useFov and ((fovRadius and fovRadius.value) or 120) or math.huge
-		local maxDist = (aimMaxDist and aimMaxDist.value) or 500
-		local bone = (aimBone and aimBone.value) or "Head"
-		local t = findTarget(cam, radius, maxDist, bone, aimTeam and aimTeam.value == true, aimVisible and aimVisible.value == true)
-		if not t then
+		scanAcc += dt
+		if (not targetPart) or not targetPart.Parent or scanAcc >= 0.035 then
+			scanAcc = 0
+			local useFov = fovCircle and fovCircle.value == true
+			local radius = useFov and ((fovRadius and fovRadius.value) or 120) or math.huge
+			local maxDist = (aimMaxDist and aimMaxDist.value) or 500
+			local bone = (aimBone and aimBone.value) or "Head"
+			targetPart = findTarget(cam, radius, maxDist, bone, aimTeam and aimTeam.value == true, aimVisible and aimVisible.value == true)
+		end
+		local part = targetPart
+		if not part or not part.Parent then
+			targetPart = nil
+			aimTargetPos = nil
 			aimCarry = Vector2.new(0, 0)
 			return
 		end
-		aimTargetPos = t.pos
-		local cam2 = Workspace.CurrentCamera
-		if not cam2 then return end
-		local sp = cam2:WorldToViewportPoint(t.pos)
-		local vp = cam2.ViewportSize
+		local targetPos = part.Position
+		aimTargetPos = targetPos
+		local sp = cam:WorldToViewportPoint(targetPos)
+		if sp.Z <= 0 then
+			targetPart = nil
+			aimTargetPos = nil
+			aimCarry = Vector2.new(0, 0)
+			return
+		end
+		local vp = cam.ViewportSize
 		local dx = sp.X - vp.X * 0.5
 		local dy = sp.Y - vp.Y * 0.5
 		if math.abs(dx) < 0.4 and math.abs(dy) < 0.4 then
@@ -4924,7 +4987,7 @@ end)
 			return
 		end
 		local speed = math.clamp((aimSpeed and aimSpeed.value) or 0.5, 0.05, 1)
-		local step = math.clamp(0.1 + speed * 0.6, 0.08, 0.95)
+		local step = math.clamp(0.18 + speed * 0.74, 0.12, 0.98)
 		local factor = 1 - (1 - step) ^ (math.max(dt, 1 / 240) * 60)
 		if type(mousemoverel) == "function" then
 			aimCarry += Vector2.new(dx, dy) * factor
@@ -4936,7 +4999,7 @@ end)
 			end
 		else
 			aimCarry = Vector2.new(0, 0)
-			cam2.CFrame = cam2.CFrame:Lerp(CFrame.lookAt(cam2.CFrame.Position, t.pos), factor)
+			cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, targetPos), factor)
 		end
 	end)
 
@@ -4957,63 +5020,83 @@ end)
 		end
 	end
 
+	local visualsAcc = 0
+	local recoilAcc = 0
+	local espShown = false
 	RunService:BindToRenderStep("javen_tew_visuals", Enum.RenderPriority.Last.Value - 1, function(dt)
 		if unloaded then teardown(); return end
 		local cam = Workspace.CurrentCamera
 		if not cam then return end
 
-		-- recoil / spread enforcement
+		-- recoil / spread: toggle check each frame, zero active lists at 20 Hz only
 		local wantRecoil = noRecoil and noRecoil.value == true
 		if wantRecoil ~= state.recoil then setGroup("recoil", wantRecoil) end
 		local wantSpread = noSpread and noSpread.value == true
 		if wantSpread ~= state.spread then setGroup("spread", wantSpread) end
-		if state.recoil then
-			for i = 1, #liveTables do
-				if groupHas(liveTables[i], "recoil") then zeroGroup(liveTables[i], "recoil") end
+		recoilAcc += dt
+		if recoilAcc >= 0.05 then
+			recoilAcc = 0
+			if state.recoil then
+				local list = lists.recoil
+				for i = 1, #list do zeroGroup(list[i], "recoil") end
 			end
-		end
-		if state.spread then
-			for i = 1, #liveTables do
-				if groupHas(liveTables[i], "spread") then zeroGroup(liveTables[i], "spread") end
+			if state.spread then
+				local list = lists.spread
+				for i = 1, #list do zeroGroup(list[i], "spread") end
 			end
 		end
 
-		-- FOV circle / fill / snaplines
+		-- FOV circle / fill / snaplines + ESP at 30 Hz, skipped entirely otherwise
+		visualsAcc += dt
+		if visualsAcc < 0.0333 then return end
+		visualsAcc = 0
+
 		local vp = cam.ViewportSize
 		local cx, cy = vp.X * 0.5, vp.Y * 0.5
 		local radius = (fovRadius and fovRadius.value) or 120
 		local showCircle = fovCircle and fovCircle.value == true
 		if fovOutline then
-			fovOutline.Visible = showCircle
+			if fovOutline.Visible ~= showCircle then fovOutline.Visible = showCircle end
 			if showCircle then
 				fovOutline.Position = Vector2.new(cx, cy)
-				fovOutline.Radius = radius
-				fovOutline.Color = hexColor(fovCircle)
+				if fovOutline.Radius ~= radius then fovOutline.Radius = radius end
+				local col = hexColor(fovCircle)
+				if fovOutline.Color ~= col then fovOutline.Color = col end
 			end
 		end
 		if fovFillC then
 			local showFill = showCircle and fovFilled and fovFilled.value == true
-			fovFillC.Visible = showFill
+			if fovFillC.Visible ~= showFill then fovFillC.Visible = showFill end
 			if showFill then
 				local op = (fovOpacity and fovOpacity.value) or 50
 				fovFillC.Position = Vector2.new(cx, cy)
-				fovFillC.Radius = radius
-				fovFillC.Color = hexColor(fovFilled)
-				fovFillC.Transparency = 1 - math.clamp(op, 0, 100) / 100
+				if fovFillC.Radius ~= radius then fovFillC.Radius = radius end
+				local col = hexColor(fovFilled)
+				if fovFillC.Color ~= col then fovFillC.Color = col end
+				local tr = 1 - math.clamp(op, 0, 100) / 100
+				if fovFillC.Transparency ~= tr then fovFillC.Transparency = tr end
 			end
 		end
 		if snapLine then
 			local show = (snaplines and snaplines.value == true) and aimTargetPos ~= nil
-			snapLine.Visible = show
+			if snapLine.Visible ~= show then snapLine.Visible = show end
 			if show then
 				local sp = cam:WorldToViewportPoint(aimTargetPos)
 				snapLine.From = Vector2.new(cx, vp.Y)
 				snapLine.To = Vector2.new(sp.X, sp.Y)
-				snapLine.Color = hexColor(snaplines)
+				local col = hexColor(snaplines)
+				if snapLine.Color ~= col then snapLine.Color = col end
 			end
 		end
 
-		renderEsp(cam)
+		local master = espMaster and espMaster.value == true
+		if master then
+			renderEsp(cam)
+			espShown = true
+		elseif espShown then
+			for _, s in pairs(espBoxes) do hideEsp(s) end
+			espShown = false
+		end
 	end)
 
 	print("[javen.tew] adapter ready: skeet menu wired -> aim, esp, no recoil, no spread")
