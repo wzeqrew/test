@@ -2479,14 +2479,17 @@ local function createPanels()
 			spin.changed()
 		end)
 
-		local aim = panel(3,"Aimbot",false,0,246,true)
+		local aim = panel(3,"Aimbot",false,0,318,true)
 		aim:binding(aim:check("Aimbot"),"MouseButton2","aimKey","On hotkey",true)
 		aim:range("Aimbot Speed",0.05,1,0.5,0.01)
 		aim:range("Max Distance",100,2500,500,1)
 		aim:choice("Aimbone",{"Head","Torso","HumanoidRootPart","Closest Bone"})
 		aim:check("Team Check")
 		aim:check("Visible Check")
-		aim:check("Silent Aim",false,"aimSilent")
+		aim:check("Ragebot",false,"aimRage")
+		aim:check("Auto Fire",false,"aimAutoFire")
+		aim:check("Prediction",false,"aimPredict")
+		aim:check("Spinbot",false,"aimSpinbot")
 		local draw = panel(3,"Aimbot Settings",true,0,480)
 		local circle = draw:check("FOV Circle",false,nil,visual.fov)
 		local filled = draw:check("FOV Filled",false,nil,visual.fovFill)
@@ -2528,11 +2531,12 @@ local function createPanels()
 		end
 		esp:check("Dynamic HP color",true,"dynamicHP")
 		esp:choice("Tracer Origin",{"Bottom","Top","Mouse"})
-		local limits = panel(4,"Visual Settings",false,324,142)
+		local limits = panel(4,"Visual Settings",false,324,168)
 		limits:check("Visible Only ESP",false,"espVisibleOnly")
 		limits:check("Distance Limit")
 		limits:range("Max Distance Amount",100,5000,1000,1)
 		limits:check("Team Check",false,"espTeam")
+		limits:check("Third Person",false,"thirdPerson")
 		local extra = panel(4,"Extras",true,0,136)
 		extra:check("Chams",false,"espChams")
 		extra:check("Skeleton",false,"espSkeleton")
@@ -4420,10 +4424,14 @@ end)
 	local espDistLim = fld(4, "Visual Settings", "Distance Limit")
 	local espMaxDist = fld(4, "Visual Settings", "Max Distance Amount", "range")
 	local espTeam    = fld(4, "Visual Settings", "Team Check")
+	local thirdToggle = fld(4, "Visual Settings", "Third Person")
 	local extraChams = fld(4, "Extras", "Chams")
 	local extraSkel  = fld(4, "Extras", "Skeleton")
 	local fullbright = fld(4, "Extras", "Fullbright")
-	local silentAim  = fld(3, "Aimbot", "Silent Aim")
+	local rageMode   = fld(3, "Aimbot", "Ragebot")
+	local autoFire   = fld(3, "Aimbot", "Auto Fire")
+	local predictOn  = fld(3, "Aimbot", "Prediction")
+	local spinOn     = fld(3, "Aimbot", "Spinbot")
 
 	local noRecoil   = fld(1, "Gun Mods", "No Recoil")
 	local noSpread   = fld(1, "Gun Mods", "No Spread")
@@ -4566,6 +4574,8 @@ end)
 	local ammoMetaSaved = {}
 	local modDirty = false
 	local lastFireCount = -1
+	local soundRatio = 1
+	local applySoundPitch, releaseSoundPitch
 	local moduleTables = {}
 	local patched = {}
 	local alive = true
@@ -4878,6 +4888,20 @@ end)
 		if state.fire then applyModGroup("fire") end
 		if state.ammo then applyModGroup("ammo") end
 		if state.reload or state.ammo then enforceAmmo() end
+		if state.fire then
+			-- ratio derived from the strongest RPM multiplier actually applied
+			local ratio = 1
+			local list = modEntries.fire
+			for i = 1, #list do
+				local e = list[i]
+				if e.k == "RPM" and e.orig > 0 then
+					local r = modTarget(e) / e.orig
+					if r > ratio then ratio = r end
+				end
+			end
+			soundRatio = math.clamp(ratio, 1, 2.5)
+			applySoundPitch()
+		end
 		if state.fire and #modEntries.fire ~= lastFireCount then
 			lastFireCount = #modEntries.fire
 			local sample = ""
@@ -4890,8 +4914,59 @@ end)
 					sample = sample .. string.format(" %s->%s", tostring(e.orig), tostring(modTarget(e)))
 				end
 			end
-			print(string.format("[javen.tew] rapid fire entries=%d rpm:%s", lastFireCount, sample))
+			print(string.format("[javen.tew] rapid fire entries=%d rpm:%s pitch=x%.2f", lastFireCount, sample, soundRatio))
 		end
+	end
+
+	-- rapid fire audio probe: pitch of gun sounds scales with the RPM multiplier so the change is audible
+	local soundBase = {}
+	local GUN_SOUND_HINTS = { "fire", "shot", "gun", "weapon", "tew", "reload", "rifle", "pistol", "bolt" }
+	local function isGunSound(s)
+		local n = string.lower(s.Name)
+		for i = 1, #GUN_SOUND_HINTS do
+			if n:find(GUN_SOUND_HINTS[i], 1, true) then return true end
+		end
+		return false
+	end
+
+	local function collectGunSounds()
+		local service = game:GetService("SoundService")
+		local out = {}
+		local roots = { service }
+		local cam = Workspace.CurrentCamera
+		if cam then roots[#roots + 1] = cam end
+		for _, root in ipairs(roots) do
+			local ok, desc = pcall(function() return root:GetDescendants() end)
+			if ok and desc then
+				for _, d in ipairs(desc) do
+					if d:IsA("Sound") and isGunSound(d) then out[#out + 1] = d end
+				end
+			end
+		end
+		return out
+	end
+
+	applySoundPitch = function()
+		local sounds = collectGunSounds()
+		for i = 1, #sounds do
+			local s = sounds[i]
+			if s.Parent then
+				local base = soundBase[s]
+				if base == nil then
+					base = s.PlaybackSpeed
+					soundBase[s] = base
+				end
+				local target = base * soundRatio
+				if math.abs(s.PlaybackSpeed - target) > 0.01 then s.PlaybackSpeed = target end
+			end
+		end
+	end
+
+	releaseSoundPitch = function()
+		for s, base in pairs(soundBase) do
+			if s.Parent then pcall(function() s.PlaybackSpeed = base end) end
+		end
+		soundBase = {}
 	end
 
 	local function setGroup(group, on)
@@ -4917,10 +4992,12 @@ end)
 				refreshModules()
 				applyModGroup(group)
 				if group == "ammo" or group == "reload" then enforceAmmo() end
+				if group == "fire" then soundRatio = 1.35; applySoundPitch() end
 				if group == "fire" or group == "reload" or group == "ammo" then modDirty = true end
 			else
 				restoreModGroup(group)
 				if group == "ammo" or (group == "reload" and not state.ammo) then releaseAmmo() end
+				if group == "fire" then soundRatio = 1; releaseSoundPitch() end
 			end
 		end
 	end
@@ -5386,25 +5463,104 @@ end)
 		return bestAny
 	end
 
+	-- bullet speed lookup for prediction: match current Tool name to the GunSettings module, default 3500 studs/s
+	local bulletVelCache = {}
+	local function getBulletVelocity(char)
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		local name = tool and tool.Name or ""
+		local cached = bulletVelCache[name]
+		if cached then return cached end
+		local v = 3500
+		local fw = RS:FindFirstChild("FW_Weapons")
+		local gs = fw and fw:FindFirstChild("GunSettings")
+		if gs and name ~= "" then
+			local mod = gs:FindFirstChild(name)
+			if mod and mod:IsA("ModuleScript") then
+				local ok, res = pcall(require, mod)
+				if ok and type(res) == "table" and type(res.BulletVelocity) == "number" and res.BulletVelocity > 100 then
+					v = res.BulletVelocity
+				end
+			end
+		end
+		bulletVelCache[name] = v
+		return v
+	end
+
+	-- spinbot state: rotate local HumanoidRootPart, remember AutoRotate to restore exactly
+	local spinSaved, spinAngle = nil, 0
+	local function stopSpin()
+		if not spinSaved then return end
+		local hum, auto = spinSaved.hum, spinSaved.auto
+		pcall(function() if hum and hum.Parent then hum.AutoRotate = auto end end)
+		spinSaved = nil
+	end
+	local function applySpin(dt)
+		local char = LP.Character
+		if not char then stopSpin(); return end
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hrp or not hum then stopSpin(); return end
+		if not spinSaved then
+			spinSaved = { hum = hum, auto = hum.AutoRotate }
+			hum.AutoRotate = false
+			spinAngle = 0
+		end
+		spinAngle = (spinAngle + dt * 18) % (math.pi * 2)
+		local pos = hrp.Position
+		hrp.CFrame = CFrame.new(pos) * CFrame.Angles(0, spinAngle, 0)
+	end
+
+	-- auto fire: mouse1 click / press pulses; executor input libs vary, so pcall each api
+	local nextShot = 0
+	local function fireOne(rpm)
+		local now = os.clock()
+		if now < nextShot then return end
+		local rps = math.clamp((rpm or 600) / 60, 5, 30)
+		nextShot = now + 1 / rps
+		if type(mouse1click) == "function" then
+			pcall(mouse1click)
+		elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
+			pcall(mouse1press)
+			task.delay(0.02, function() pcall(mouse1release) end)
+		end
+	end
+
+	local function currentRPM(char)
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		local name = tool and tool.Name or ""
+		local fw = RS:FindFirstChild("FW_Weapons")
+		local gs = fw and fw:FindFirstChild("GunSettings")
+		if gs and name ~= "" then
+			local mod = gs:FindFirstChild(name)
+			if mod and mod:IsA("ModuleScript") then
+				local ok, res = pcall(require, mod)
+				if ok and type(res) == "table" and type(res.RPM) == "number" then return res.RPM end
+			end
+		end
+		return 600
+	end
+
 	RunService:BindToRenderStep("javen_tew_aim", Enum.RenderPriority.Last.Value, function(dt)
 		if unloaded then return end
-		local silentHeld = silentAim and silentAim.value == true
-			and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-		local active = aimActive() or silentHeld
+		local rage = rageMode and rageMode.value == true
+		local spin = spinOn and spinOn.value == true
+		if spin then applySpin(dt) else stopSpin() end
+		local active = rage or aimActive()
 		if menuOpen or not active then
 			targetPart = nil
 			aimTargetPos = nil
 			aimCarry = Vector2.new(0, 0)
 			scanAcc = 0
+			nextShot = 0
 			return
 		end
 		local cam = Workspace.CurrentCamera
 		if not cam then return end
 		scanAcc += dt
-		if (not targetPart) or not targetPart.Parent or scanAcc >= 0.035 then
+		if (not targetPart) or not targetPart.Parent or scanAcc >= (rage and 0.02 or 0.035) then
 			scanAcc = 0
 			local useFov = fovCircle and fovCircle.value == true
-			local radius = useFov and ((fovRadius and fovRadius.value) or 120) or (silentHeld and 320 or math.huge)
+			local radius = (not rage) and useFov and ((fovRadius and fovRadius.value) or 120) or math.huge
 			local maxDist = (aimMaxDist and aimMaxDist.value) or 500
 			local bone = (aimBone and aimBone.value) or "Head"
 			targetPart = findTarget(cam, radius, maxDist, bone, aimTeam and aimTeam.value == true, aimVisible and aimVisible.value == true)
@@ -5416,7 +5572,15 @@ end)
 			aimCarry = Vector2.new(0, 0)
 			return
 		end
+		local char = part.Parent
 		local targetPos = part.Position
+		if predictOn and predictOn.value == true then
+			local root = char and (char:FindFirstChild("HumanoidRootPart") or part)
+			local vel = root and root.AssemblyLinearVelocity or Vector3.zero
+			local dist = (targetPos - cam.CFrame.Position).Magnitude
+			local t = dist / math.max(getBulletVelocity(char), 100)
+			targetPos = targetPos + vel * t + Vector3.new(0, 0.5 * 196.2 * t * t, 0)
+		end
 		aimTargetPos = targetPos
 		local sp = cam:WorldToViewportPoint(targetPos)
 		if sp.Z <= 0 then
@@ -5428,13 +5592,39 @@ end)
 		local vp = cam.ViewportSize
 		local dx = sp.X - vp.X * 0.5
 		local dy = sp.Y - vp.Y * 0.5
-		if math.abs(dx) < 0.4 and math.abs(dy) < 0.4 then
+		local near = math.abs(dx) < 0.4 and math.abs(dy) < 0.4
+		if rage then
+			if not near then
+				local factor = 1
+				if type(mousemoverel) == "function" then
+					aimCarry += Vector2.new(dx, dy)
+					local ix = aimCarry.X >= 0 and math.floor(aimCarry.X + 0.5) or math.ceil(aimCarry.X - 0.5)
+					local iy = aimCarry.Y >= 0 and math.floor(aimCarry.Y + 0.5) or math.ceil(aimCarry.Y - 0.5)
+					if ix ~= 0 or iy ~= 0 then
+						pcall(mousemoverel, ix, iy)
+						aimCarry -= Vector2.new(ix, iy)
+					end
+				else
+					aimCarry = Vector2.new(0, 0)
+					cam.CFrame = CFrame.lookAt(cam.CFrame.Position, targetPos)
+				end
+			else
+				aimCarry = Vector2.new(0, 0)
+			end
+			if autoFire and autoFire.value == true then
+				local dist2 = (targetPos - cam.CFrame.Position).Magnitude
+				if dist2 <= ((aimMaxDist and aimMaxDist.value) or 500) + 50 then
+					fireOne(currentRPM(char))
+				end
+			end
+			return
+		end
+		if near then
 			aimCarry = Vector2.new(0, 0)
 			return
 		end
 		local speed = math.clamp((aimSpeed and aimSpeed.value) or 0.5, 0.05, 1)
 		local step = math.clamp(0.18 + speed * 0.74, 0.12, 0.98)
-		if silentHeld and not aimActive() then step = 0.9 end
 		local factor = 1 - (1 - step) ^ (math.max(dt, 1 / 240) * 60)
 		if type(mousemoverel) == "function" then
 			aimCarry += Vector2.new(dx, dy) * factor
@@ -5449,6 +5639,8 @@ end)
 			cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, targetPos), factor)
 		end
 	end)
+
+	local enforceThirdPerson
 
 	local function teardown()
 		if not alive then return end
@@ -5470,6 +5662,9 @@ end)
 		end
 		modSaved = {}
 		releaseAmmo()
+		releaseSoundPitch()
+		stopSpin()
+		enforceThirdPerson(false)
 		if fullbrightOn or fbSaved then setFullbright(false) end
 		for char, hl in pairs(chamsState) do pcall(hl.Destroy, hl); chamsState[char] = nil end
 		for char, st in pairs(skelState) do
@@ -5486,6 +5681,32 @@ end)
 	local recoilAcc = 0
 	local espShown = false
 	local visualInterval = 0.05
+	local thirdPersonOn = false
+	local thirdPersonSaved = nil
+	local THIRD_PERSON_DIST = 12
+	enforceThirdPerson = function(on)
+		if on then
+			if not thirdPersonSaved then
+				thirdPersonSaved = {
+					mode = LP.CameraMode,
+					minZoom = LP.CameraMinZoomDistance,
+					maxZoom = LP.CameraMaxZoomDistance,
+				}
+			end
+			if LP.CameraMode ~= Enum.CameraMode.Classic then LP.CameraMode = Enum.CameraMode.Classic end
+			if LP.CameraMinZoomDistance > THIRD_PERSON_DIST then LP.CameraMinZoomDistance = THIRD_PERSON_DIST end
+			if LP.CameraMaxZoomDistance ~= THIRD_PERSON_DIST then LP.CameraMaxZoomDistance = THIRD_PERSON_DIST end
+			if LP.CameraMaxZoomDistance < THIRD_PERSON_DIST then LP.CameraMaxZoomDistance = THIRD_PERSON_DIST end
+		elseif thirdPersonSaved then
+			local s = thirdPersonSaved
+			thirdPersonSaved = nil
+			pcall(function()
+				LP.CameraMode = s.mode
+				LP.CameraMinZoomDistance = s.minZoom
+				LP.CameraMaxZoomDistance = s.maxZoom
+			end)
+		end
+	end
 	RunService:BindToRenderStep("javen_tew_visuals", Enum.RenderPriority.Last.Value - 1, function(dt)
 		if unloaded then teardown(); return end
 		local cam = Workspace.CurrentCamera
@@ -5506,6 +5727,9 @@ end)
 		skeletonOn = extraSkel and extraSkel.value == true
 		local wantFb = fullbright and fullbright.value == true
 		if wantFb ~= fullbrightOn then setFullbright(wantFb) end
+		local wantThird = thirdToggle and thirdToggle.value == true
+		thirdPersonOn = wantThird
+		enforceThirdPerson(wantThird)
 		recoilAcc += dt
 		if recoilAcc >= 0.05 then
 			recoilAcc = 0
