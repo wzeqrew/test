@@ -1,0 +1,1701 @@
+
+local HUB_NAME = "Dreinn Hub"
+local HUB_VERSION = "0.3.0"
+local CONFIG_FOLDER = "DreinnHub"
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local alive = true
+
+local gui, panel, eggCycle, switchesReadout, homeStatus, updateCount
+local unload, panelDrag
+local extraConnections = {}
+
+local Events = ReplicatedStorage:WaitForChild("Events", 5) or ReplicatedStorage:FindFirstChild("Events")
+local function getEvent(name)
+    if Events then return Events:FindFirstChild(name) end
+    local e = ReplicatedStorage:FindFirstChild("Events")
+    return e and e:FindFirstChild(name)
+end
+
+local SwingSaber = getEvent("SwingSaber")
+local SellStrength = getEvent("SellStrength")
+local CollectCurrencyPickup = getEvent("CollectCurrencyPickup")
+local UIAction = getEvent("UIAction")
+local CheckCode = getEvent("CheckCode")
+local RequestClientData = getEvent("RequestClientData")
+local UpdateClientData = getEvent("UpdateClientData")
+
+local function path(root, ...)
+    local node = root
+    for _, name in ipairs({ ... }) do
+        if not node then return nil end
+        node = node:FindFirstChild(name)
+    end
+    return node
+end
+
+local function gameplay() return workspace:FindFirstChild("Gameplay") end
+local function locations() return path(gameplay(), "Locations") end
+local function regionsLoaded() return path(gameplay(), "RegionsLoaded") end
+
+local function otherFrames()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local mg = pg and pg:FindFirstChild("MainGui")
+    return mg and mg:FindFirstChild("OtherFrames")
+end
+
+local function mainGui()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    return pg and pg:FindFirstChild("MainGui")
+end
+
+local function eggBillboard()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    return pg and pg:FindFirstChild("EggBillboard")
+end
+
+local function guiFrame(name)
+    local of = otherFrames()
+    if of then
+        local ok, inst = pcall(function() return of:FindFirstChild(name, true) end)
+        if ok and inst then return inst end
+    end
+    local mg = mainGui()
+    if mg then return mg:FindFirstChild(name, true) end
+    return nil
+end
+
+local function buttonPath(...)
+    local names = { ... }
+    if #names == 0 then return nil end
+    for _, root in ipairs({ otherFrames(), mainGui() }) do
+        if root then
+            local node = root
+            for i = 1, #names do
+                if not node then break end
+                node = node:FindFirstChild(names[i])
+            end
+            if node then return node end
+        end
+    end
+    local frame = guiFrame(names[1])
+    if frame then
+        local node = frame
+        for i = 2, #names do
+            if not node then break end
+            node = node:FindFirstChild(names[i])
+        end
+        if node then return node end
+    end
+    return nil
+end
+
+local Flags = {
+    AutoFarm = false,
+    AutoCollectCoins = false,
+    AutoSell = false,
+    AutoCaptureFlags = false,
+    AutoDungeon = false,
+    AutoRankUp = false,
+    AutoBuyUpgrades = false,
+    AutoHatchPets = false,
+    ClaimRewards = false,
+    DodgeBossAttacks = false,
+    WalkSpeed = false,
+    InfiniteJump = false,
+    FpsBoost = false,
+    AutoCraft = false,
+    AutoDelete = false,
+    HatchAgain = true,
+    NextEgg = false,
+}
+
+local Config = {
+    AutoSellDelay = 2.5,
+    AutoSellThreshold = 0,
+    WalkSpeed = 16,
+    HatchDelay = 0.5,
+    OpenMode = "Auto",
+    EggIndex = 1,
+    EggName = "HJ Egg",
+}
+
+local lastAutoSell = 0
+local baseSpeed = 16
+
+local function matchesAny(text, keywords)
+    if type(text) ~= "string" then return false end
+    for i = 1, #keywords do
+        if string.find(text, keywords[i], 1, true) then return true end
+    end
+    return false
+end
+
+local function getHumanoid()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    return character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+end
+
+local function getPosition()
+    local root = getRoot()
+    return root and root.Position or nil
+end
+
+local function isCharacterDescendant(inst)
+    local character = LocalPlayer.Character
+    if not character then return false end
+    local ok, result = pcall(function() return inst:IsDescendantOf(character) end)
+    return ok and result
+end
+
+local function teleportTo(position, offset)
+    local root = getRoot()
+    if not root or not position then return false end
+    pcall(function() root.CFrame = CFrame.new(position + (offset or Vector3.new(0, 3, 0))) end)
+    return true
+end
+
+local function teleportToInstance(part, offset)
+    if not part then return false end
+    if part:IsA("BasePart") then return teleportTo(part.Position, offset) end
+    if part:IsA("Model") then
+        local ok, pivot = pcall(function() return part:GetPivot().Position end)
+        return ok and teleportTo(pivot, offset)
+    end
+    return false
+end
+
+local function floorTargetPosition(part, lift)
+    if not part or not part:IsA("BasePart") then return nil end
+    local ok, pos = pcall(function() return part.Position end)
+    if not ok or not pos then return nil end
+    local height = 0
+    local ok2, size = pcall(function() return part.Size end)
+    if ok2 and size then height = size.Y end
+    return Vector3.new(pos.X, pos.Y - height * 0.5 + (lift or 3), pos.Z)
+end
+
+local function bindCharacter(fn)
+    if LocalPlayer.Character then
+        local humanoid = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid then fn(humanoid) end
+    end
+    local conn = LocalPlayer.CharacterAdded:Connect(function(character)
+        if not alive then return end
+        local humanoid = character:WaitForChild("Humanoid", 10)
+        if humanoid then fn(humanoid) end
+    end)
+    extraConnections[#extraConnections + 1] = conn
+end
+
+local function startLoop(interval, fn)
+    task.spawn(function()
+        while alive do
+            local ok, err = pcall(fn)
+            if not ok then warn("[DreinnHub] loop:", err) end
+            task.wait(interval)
+        end
+    end)
+end
+
+local hasFirePrompt = type(fireproximityprompt) == "function"
+local hasFireClick = type(fireclickdetector) == "function"
+local hasFireSignal = type(firesignal) == "function"
+
+local function isOwnGui(inst)
+    return gui ~= nil and inst:IsDescendantOf(gui)
+end
+
+local function clickButton(button)
+    if not button or not button.Parent then return false end
+    if hasFireSignal then
+        if pcall(firesignal, button.MouseButton1Click) then return true end
+        if button.Activated and pcall(firesignal, button.Activated) then return true end
+    end
+    return pcall(function() button.MouseButton1Click:Fire() end)
+end
+
+local function isShown(inst)
+    local node = inst
+    while node and node ~= game do
+        if node:IsA("GuiObject") then
+            if not node.Visible then return false end
+        elseif node:IsA("ScreenGui") then
+            if not node.Enabled then return false end
+        elseif node:IsA("BillboardGui") or node:IsA("SurfaceGui") then
+            if not node.Enabled then return false end
+        end
+        node = node.Parent
+    end
+    return true
+end
+
+local function clickGuiPath(...)
+    local button = buttonPath(...)
+    return button ~= nil and clickButton(button)
+end
+
+local function buttonDescriptor(d)
+    local label = string.lower(d.Name)
+    if d:IsA("TextButton") and d.Text then label = label .. " " .. string.lower(d.Text) end
+    local node = d.Parent
+    local depth = 0
+    while node and depth < 3 do
+        label = label .. " " .. string.lower(node.Name)
+        node = node.Parent
+        depth = depth + 1
+    end
+    return label
+end
+
+local function clickFirstButton(frame, names, keywords)
+    if not frame then return false end
+    for _, d in ipairs(frame:GetDescendants()) do
+        if d:IsA("GuiButton") and not isOwnGui(d) then
+            local label = buttonDescriptor(d)
+            if (names and matchesAny(label, names)) or (keywords and matchesAny(label, keywords)) then
+                if clickButton(d) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function uiAction(action, ...)
+    if not UIAction then return false end
+    local args = { ... }
+    return pcall(function() UIAction:FireServer(action, unpack(args)) end)
+end
+
+local function readClass()
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local c = ls and ls:FindFirstChild("Class")
+    return c and c.Value or ""
+end
+
+local function readStrength()
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local s = ls and ls:FindFirstChild("Strength")
+    return s and s.Value or ""
+end
+
+local function parseNumber(value)
+    if type(value) == "number" then return value end
+    if type(value) ~= "string" then return 0 end
+    local n = tonumber(value:gsub("[^%d%.]", "")) or 0
+    local upper = string.upper(value)
+    if string.find(upper, "K", 1, true) then n = n * 1e3
+    elseif string.find(upper, "M", 1, true) then n = n * 1e6
+    elseif string.find(upper, "B", 1, true) then n = n * 1e9
+    elseif string.find(upper, "T", 1, true) then n = n * 1e12 end
+    return n
+end
+
+local function readStrengthNumber()
+    return parseNumber(readStrength())
+end
+
+local Catalog = { prompts = {}, clickers = {}, parts = {}, cache = {}, lastScan = 0 }
+
+local function makeEntry(inst)
+    local segments = { inst.Name }
+    if inst:IsA("ProximityPrompt") then
+        segments[#segments + 1] = inst.ActionText or ""
+        segments[#segments + 1] = inst.ObjectText or ""
+    end
+    local node = inst.Parent
+    local depth = 0
+    while node and node ~= workspace and node ~= game and depth < 3 do
+        segments[#segments + 1] = node.Name
+        node = node.Parent
+        depth = depth + 1
+    end
+    return { inst = inst, text = string.lower(table.concat(segments, " ")) }
+end
+
+local function rebuildCatalog()
+    local prompts, clickers, parts = {}, {}, {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if not isCharacterDescendant(d) then
+            local cls = d.ClassName
+            if cls == "ProximityPrompt" then
+                prompts[#prompts + 1] = makeEntry(d)
+            elseif cls == "ClickDetector" then
+                clickers[#clickers + 1] = makeEntry(d)
+            elseif d:IsA("BasePart") then
+                parts[#parts + 1] = makeEntry(d)
+            end
+        end
+    end
+    Catalog.prompts = prompts
+    Catalog.clickers = clickers
+    Catalog.parts = parts
+    Catalog.cache = {}
+end
+
+local function ensureCatalog()
+    local now = os.clock()
+    if now - Catalog.lastScan >= 4 then
+        rebuildCatalog()
+        Catalog.lastScan = now
+    end
+end
+
+local function findMatches(listName, keywords, exclude)
+    local key = listName .. "|" .. table.concat(keywords, ",") .. "|" ..
+        (exclude and table.concat(exclude, ",") or "")
+    local cached = Catalog.cache[key]
+    if cached then return cached end
+    local entries = Catalog[listName]
+    local out = {}
+    for i = 1, #entries do
+        local entry = entries[i]
+        if matchesAny(entry.text, keywords) and (not exclude or not matchesAny(entry.text, exclude)) then
+            out[#out + 1] = entry
+        end
+    end
+    Catalog.cache[key] = out
+    return out
+end
+
+local function tryPrompt(prompt)
+    if not prompt or not prompt.Parent then return false end
+    if hasFirePrompt and pcall(fireproximityprompt, prompt) then return true end
+    local hold = tonumber(prompt.HoldDuration) or 0
+    pcall(function() prompt:InputHoldBegin() end)
+    if hold > 0 then
+        task.delay(hold + 0.05, function()
+            if prompt.Parent then pcall(function() prompt:InputHoldEnd() end) end
+        end)
+    else
+        pcall(function() prompt:InputHoldEnd() end)
+    end
+    return true
+end
+
+local function tryClicker(clicker)
+    if not clicker or not clicker.Parent then return false end
+    if hasFireClick and pcall(fireclickdetector, clicker) then return true end
+    if hasFireSignal and pcall(firesignal, clicker.MouseClick) then return true end
+    return false
+end
+
+local function swingOnce()
+    if not SwingSaber then return false end
+    return pcall(function() SwingSaber:FireServer() end)
+end
+
+local CoinState = { list = {}, lastScan = 0, pending = nil, skip = {}, lastFloor = 0 }
+
+local function isSellDecoration(part)
+    local locs = locations()
+    local sell = locs and locs:FindFirstChild("Sell")
+    if not sell then return false end
+    local ok, res = pcall(function() return part:IsDescendantOf(sell) end)
+    return ok and res
+end
+
+local function scanCurrency()
+    local out, seen = {}, {}
+    local function consider(part, insideCurrency)
+        if not part or seen[part] or not part:IsA("BasePart") then return end
+        if isCharacterDescendant(part) then return end
+        local n = string.lower(part.Name)
+        if string.find(n, "floor", 1, true) then return end
+        if part.Anchored and not part.CanTouch then return end
+        if part.Transparency >= 0.95 and not part.CanTouch then return end
+        if isSellDecoration(part) then return end
+        if not insideCurrency then
+            local nameMatch = string.find(n, "coin", 1, true) or string.find(n, "currency", 1, true)
+                or string.find(n, "cash", 1, true) or string.find(n, "crown", 1, true)
+                or string.find(n, "gem", 1, true) or string.find(n, "shard", 1, true)
+            if not nameMatch then return end
+        end
+        seen[part] = true
+        out[#out + 1] = part
+    end
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local inside, node, depth = false, d.Parent, 0
+            while node and node ~= workspace and depth < 5 do
+                if string.find(string.lower(node.Name), "currency", 1, true) then inside = true; break end
+                node = node.Parent
+                depth = depth + 1
+            end
+            consider(d, inside)
+        end
+    end
+    return out
+end
+
+local function collectCoinsTick()
+    local root = getRoot()
+    if not root then return false end
+    local now = os.clock()
+    if now - CoinState.lastScan >= 1.5 then
+        CoinState.list = scanCurrency()
+        CoinState.lastScan = now
+    end
+    local pending = CoinState.pending
+    CoinState.pending = nil
+    if pending and pending.Parent and pending:IsA("BasePart") then
+        pcall(function() root.CFrame = CFrame.new(pending.Position + Vector3.new(0, 3, 0)) end)
+        if CollectCurrencyPickup then
+            pcall(function() CollectCurrencyPickup:FireServer(pending) end)
+            pcall(function() CollectCurrencyPickup:FireServer() end)
+        end
+        if not pending.Anchored then
+            pcall(function() pending.CFrame = root.CFrame end)
+        end
+        CoinState.skip[pending] = now + 1.5
+        return true
+    end
+    local pos = root.Position
+    local best, bestDist = nil, math.huge
+    for i = 1, #CoinState.list do
+        local coin = CoinState.list[i]
+        if coin.Parent and (not CoinState.skip[coin] or now >= CoinState.skip[coin]) then
+            local ok, cp = pcall(function() return coin.Position end)
+            if ok and cp then
+                local d = (cp - pos).Magnitude
+                if d < bestDist then best, bestDist = coin, d end
+            end
+        end
+    end
+    if not best then return false end
+    pcall(function() root.CFrame = CFrame.new(best.Position + Vector3.new(0, 3, 0)) end)
+    if not best.Anchored then
+        pcall(function() best.CFrame = root.CFrame end)
+    end
+    CoinState.pending = best
+    return true
+end
+
+local function standOnCoinFloor()
+    local root = getRoot()
+    local rl = regionsLoaded()
+    if not root or not rl then return false end
+    for _, region in ipairs(rl:GetChildren()) do
+        local cp = region:FindFirstChild("CurrencyPickup")
+        if cp then
+            local floor = cp:FindFirstChild("SpawnFloor")
+            local part = floor and (floor:FindFirstChild("CoinFloor") or floor)
+            if part and part:IsA("BasePart") then
+                local dest = floorTargetPosition(part, 4)
+                if dest and (dest - root.Position).Magnitude > 12 then
+                    pcall(function() root.CFrame = CFrame.new(dest) end)
+                end
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function sellNow()
+    if not SellStrength then return false end
+    return pcall(function() SellStrength:FireServer() end)
+end
+
+local CLASS_NAMES = {
+    "Noob", "Apprentice", "Soldier", "Paladin", "Assassin", "Warrior", "Warlord",
+    "Berserker", "Saber", "Cyborg", "Master", "Titan", "Phantom", "Shadow",
+    "Ghoul", "Tempest", "Elementalist", "Beast", "Dark Ninja", "Warlock",
+    "Overlord", "Demigod", "Archangel", "Wraith", "Deity", "Nemesis",
+    "Executioner", "Terminator", "Colossus", "Zeus", "Voyager", "Bat",
+    "Weeping Angel", "Purple Baron", "Guard", "Shadow Titan", "Superhuman",
+    "Brain", "Shadow Guard",
+}
+
+local itemInfoCache
+local function getItemInfo()
+    if itemInfoCache ~= nil then return itemInfoCache or nil end
+    local modules = ReplicatedStorage:FindFirstChild("Modules")
+    local info = modules and modules:FindFirstChild("ItemInfo")
+    if not info then return nil end
+    local ok, data = pcall(require, info)
+    itemInfoCache = (ok and type(data) == "table") and data or false
+    return itemInfoCache or nil
+end
+
+local function classOrder()
+    local info = getItemInfo()
+    if info and type(info.Classes_Order) == "table" then return info.Classes_Order end
+    return CLASS_NAMES
+end
+
+local function rankUpOnce()
+    local order = classOrder()
+    local current = readClass()
+    local nextName = nil
+    for i = 1, #order do
+        if order[i] == current and order[i + 1] then nextName = order[i + 1]; break end
+    end
+    if nextName and uiAction("BuyClass", nextName) then return true end
+    return clickGuiPath("Shop", "Frames", "Classes", "BottomBar", "BuyAll", "Button")
+end
+
+local function buyUpgrades()
+    local done = false
+    for _, action in ipairs({ "BuyAllWeapons", "BuyAllDNAs", "BuyAllAuras", "BuyAllPetAuras", "BuyAllBossBoosts", "EquipBestPets" }) do
+        if uiAction(action) then done = true end
+    end
+    return done
+end
+
+local function captureFlags()
+    local gp = gameplay()
+    local flags = gp and gp:FindFirstChild("Flags")
+    if not flags then return false end
+    local pos = getPosition()
+    if not pos then return false end
+    local best, bestDist = nil, math.huge
+    for _, model in ipairs(flags:GetChildren()) do
+        if model:IsA("Model") then
+            local base = model:FindFirstChild("Base") or model:FindFirstChild("Flag")
+            if base and base:IsA("BasePart") then
+                local ok, owner = pcall(function() return model:GetAttribute("OwnerName") end)
+                if not (ok and owner == LocalPlayer.Name) then
+                    local ok2, bp = pcall(function() return base.Position end)
+                    if ok2 and bp then
+                        local d = (bp - pos).Magnitude
+                        if d < bestDist then best, bestDist = model, d end
+                    end
+                end
+            end
+        end
+    end
+    if not best then return false end
+    local base = best:FindFirstChild("Base") or best:FindFirstChild("Flag")
+    if not base or not base:IsA("BasePart") then return false end
+    local root = getRoot()
+    if root then pcall(function() root.CFrame = CFrame.new(base.Position + Vector3.new(0, 3, 0)) end) end
+    return true
+end
+
+local function dungeonStorage()
+    local gp = gameplay()
+    return workspace:FindFirstChild("DungeonStorage") or (gp and gp:FindFirstChild("DungeonStorage"))
+end
+
+local function dungeonId()
+    local ok, value = pcall(function() return LocalPlayer:GetAttribute("DungeonId") end)
+    if ok and value and value ~= "" then return value end
+    return nil
+end
+
+local function inDungeon()
+    if dungeonId() then return true end
+    local storage = dungeonStorage()
+    if storage then
+        for _, d in ipairs(storage:GetDescendants()) do
+            if d:IsA("Humanoid") and d.Parent and d.Health > 0 and not isCharacterDescendant(d) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function nearestDungeonEnemy(limit)
+    local storage = dungeonStorage()
+    if not storage then return nil, math.huge end
+    local pos = getPosition()
+    if not pos then return nil, math.huge end
+    local best, bestDist = nil, limit or math.huge
+    for _, d in ipairs(storage:GetDescendants()) do
+        if d:IsA("Humanoid") and d.Parent and d.Health > 0 and not isCharacterDescendant(d) then
+            local root = d.Parent:FindFirstChild("HumanoidRootPart")
+                or d.Parent:FindFirstChild("UpperTorso")
+                or d.Parent:FindFirstChild("Torso")
+                or d.Parent.PrimaryPart
+            if root and root:IsA("BasePart") then
+                local ok, rp = pcall(function() return root.Position end)
+                if ok and rp then
+                    local dist = (rp - pos).Magnitude
+                    if dist < bestDist then best, bestDist = d.Parent, dist end
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local DUNGEON_BUTTON_WORDS = {
+    "select", "start", "enter", "join", "confirm", "ready", "begin", "create",
+    "solo", "fight", "continue", "next", "easy", "normal", "hard", "nightmare", "impossible",
+}
+local DUNGEON_EXCLUDE = {
+    "reward", "daily", "settings", "shop", "eggbillboard", "openeeggs", "pet", "robux",
+    "trade", "inventory", "backpack", "tutorial", "summer", "merchant", "popup", "craftinginfo",
+    "stats", "train", "selectpopup", "dreinn", "purchase", "gift", "player-select",
+}
+
+local function clickDungeonButtons()
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not pg then return false end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("GuiButton") and isShown(d) and not isOwnGui(d) then
+            local label = buttonDescriptor(d)
+            if string.find(label, "dungeon", 1, true)
+                and not matchesAny(label, DUNGEON_EXCLUDE)
+                and matchesAny(label, DUNGEON_BUTTON_WORDS) then
+                if clickButton(d) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function interactDungeonPrompts()
+    ensureCatalog()
+    local acted = false
+    for _, entry in ipairs(findMatches("prompts", { "dungeon" }, { "reward", "shop", "pet" })) do
+        if tryPrompt(entry.inst) then acted = true end
+    end
+    for _, entry in ipairs(findMatches("clickers", { "dungeon" }, { "reward", "shop", "pet" })) do
+        if tryClicker(entry.inst) then acted = true end
+    end
+    return acted
+end
+
+local function enterDungeon()
+    if inDungeon() then
+        local enemy = nearestDungeonEnemy(math.huge)
+        if enemy then
+            local part = enemy:FindFirstChild("HumanoidRootPart")
+                or enemy:FindFirstChild("UpperTorso") or enemy:FindFirstChild("Torso") or enemy.PrimaryPart
+            if part and part:IsA("BasePart") then
+                local pos = getPosition()
+                if pos and (part.Position - pos).Magnitude > 6 then
+                    teleportTo(part.Position, Vector3.new(0, 3, 0))
+                end
+            end
+            swingOnce()
+            return true
+        end
+        if interactDungeonPrompts() then return true end
+        if clickDungeonButtons() then return true end
+        return false
+    end
+
+    local rl = regionsLoaded()
+    local lobby = rl and rl:FindFirstChild("Dungeon Lobby")
+    local target = nil
+    if lobby then
+        target = path(lobby, "Locations", "DungeonSelect")
+            or path(lobby, "Teleport", "DungeonTeleportPart2")
+    end
+    if not target then target = path(locations(), "Dungeons") end
+    if not target or not target:IsA("BasePart") then return false end
+
+    local dest = floorTargetPosition(target, 3)
+    local root = getRoot()
+    if not dest or not root then return false end
+    local pos = root.Position
+    if (dest - pos).Magnitude > 2.5 then
+        pcall(function() root.CFrame = CFrame.new(dest) end)
+        return true
+    end
+    if interactDungeonPrompts() then return true end
+    if clickDungeonButtons() then return true end
+    pcall(function() root.CFrame = CFrame.new(dest) end)
+    return true
+end
+
+local HatchState = {
+    eggs = { "HJ Egg" },
+    models = {},
+    lastScan = 0,
+    lastHatch = 0,
+    modeApplied = false,
+    eggIndex = 1,
+}
+
+local function eggFrame()
+    local b = eggBillboard()
+    return b and b:FindFirstChild("Frame")
+end
+
+local function clickHatchOption(option)
+    local frame = eggFrame()
+    local button = frame and path(frame, "EggOdds", option, "Button")
+    if button then return clickButton(button) end
+    return false
+end
+
+local function applyHatchMode()
+    local frame = eggFrame()
+    local buttons = frame and frame:FindFirstChild("Buttons")
+    if not buttons then return false end
+    local map = { ["Auto"] = "Auto", ["Open 1"] = "Open1", ["Open 3"] = "Open3" }
+    local holder = buttons:FindFirstChild(map[Config.OpenMode] or "Auto")
+    local button = holder and holder:FindFirstChild("Button")
+    if button then return clickButton(button) end
+    return false
+end
+
+local function looksLikeEggName(name)
+    local lower = string.lower(name)
+    if type(name) ~= "string" or name == "" or #name > 30 then return false end
+    if string.find(lower, "easter", 1, true) then return false end
+    return string.sub(lower, -3) == "egg"
+end
+
+local function discoverEggs()
+    local models = {}
+    local names, seen = {}, {}
+    local function addName(name)
+        if type(name) ~= "string" or name == "" then return end
+        if not seen[name] then
+            seen[name] = true
+            names[#names + 1] = name
+        end
+    end
+    for _, root in ipairs({ workspace, ReplicatedStorage }) do
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("Model") and not isCharacterDescendant(d) then
+                local lower = string.lower(d.Name)
+                local node, depth, under = d.Parent, 0, false
+                while node and node ~= workspace and node ~= ReplicatedStorage and depth < 7 do
+                    if string.find(string.lower(node.Name), "egghatcher", 1, true) then under = true; break end
+                    node = node.Parent
+                    depth = depth + 1
+                end
+                local eggy = looksLikeEggName(d.Name)
+                if (under or (root == workspace and eggy) or (root == ReplicatedStorage and eggy))
+                    and not string.find(lower, "easter", 1, true) then
+                    addName(d.Name)
+                    if root == workspace then models[d.Name] = d end
+                end
+            end
+        end
+    end
+    addName(Config.EggName or "HJ Egg")
+    if #names == 0 then names[1] = "HJ Egg" end
+    table.sort(names)
+    return names, models
+end
+
+local function refreshHatchState(force)
+    local now = os.clock()
+    if not force and now - HatchState.lastScan < 4 then return end
+    local names, models = discoverEggs()
+    local eggs = HatchState.eggs
+    for i = #eggs, 1, -1 do eggs[i] = nil end
+    for i = 1, #names do eggs[i] = names[i] end
+    HatchState.models = models
+    local idx = 1
+    for i = 1, #eggs do
+        if eggs[i] == Config.EggName then idx = i; break end
+    end
+    HatchState.eggIndex = idx
+    Config.EggIndex = idx
+    Config.EggName = eggs[idx]
+    if eggCycle then eggCycle.refresh(idx) end
+    HatchState.lastScan = now
+end
+
+local function hatchNow()
+    refreshHatchState(false)
+    local now = os.clock()
+    if now - HatchState.lastHatch < Config.HatchDelay then return false end
+    HatchState.lastHatch = now
+
+    local model = HatchState.models[Config.EggName]
+    if model and not model.Parent then model = nil end
+    if not model and Config.EggName then
+        local found = workspace:FindFirstChild(Config.EggName, true)
+        if found and found:IsA("Model") and found ~= LocalPlayer.Character then model = found end
+    end
+    if (not model or not model.Parent) and Flags.NextEgg and #HatchState.eggs > 1 then
+        for offset = 1, #HatchState.eggs do
+            local idx = ((HatchState.eggIndex - 1 + offset) % #HatchState.eggs) + 1
+            local name = HatchState.eggs[idx]
+            local candidate = HatchState.models[name]
+            if candidate and not candidate.Parent then candidate = nil end
+            if not candidate then
+                local found = workspace:FindFirstChild(name, true)
+                if found and found:IsA("Model") and found ~= LocalPlayer.Character then candidate = found end
+            end
+            if candidate then
+                HatchState.eggIndex = idx
+                Config.EggIndex = idx
+                Config.EggName = name
+                if eggCycle then eggCycle.refresh(idx) end
+                model = candidate
+                break
+            end
+        end
+    end
+
+    local root = getRoot()
+    if root then
+        local chosen = model and model.Parent and model
+        if not chosen then
+            for _, m in pairs(HatchState.models) do
+                if m and m.Parent then chosen = m; break end
+            end
+        end
+        if chosen then
+            local ok, pivot = pcall(function() return chosen:GetPivot().Position end)
+            if ok and pivot and (pivot - root.Position).Magnitude > 7 then
+                pcall(function() root.CFrame = CFrame.new(pivot + Vector3.new(0, 4, 0)) end)
+            end
+        end
+    end
+
+    if not HatchState.modeApplied then
+        if applyHatchMode() then HatchState.modeApplied = true end
+    end
+
+    local acted = false
+    if Flags.HatchAgain then
+        local b = buttonPath("OpenEggs", "ButtonFrame", "HatchAgain", "Button")
+        if b and isShown(b) and clickButton(b) then acted = true end
+    end
+    local frame = eggFrame()
+    if frame then
+        local btnName = Config.OpenMode == "Open 3" and "Open3" or (Config.OpenMode == "Open 1" and "Open1" or "Auto")
+        local b = path(frame, "Buttons", btnName, "Button")
+        if b and isShown(b) and clickButton(b) then acted = true end
+    end
+    if not acted then
+        local petBtn = buttonPath("PetShop", "Frame", "BottomBarRight", "AutoHatch", "Button")
+        if petBtn and isShown(petBtn) and clickButton(petBtn) then acted = true end
+    end
+    return acted
+end
+
+local function claimRewards()
+    local acted = false
+    local paths = {
+        { "DailyReward", "Unclaimed", "FreeRewards", "RedeemButton", "Button" },
+        { "DailyReward", "Unclaimed", "TimedRewards", "RedeemButton", "Button" },
+        { "DailyReward", "Unclaimed", "FreeRewardsVIP", "RedeemButton", "Button" },
+    }
+    for _, p in ipairs(paths) do
+        if clickGuiPath(unpack(p)) then acted = true end
+    end
+    if acted then return true end
+    local popup = guiFrame("PopupFrame")
+    if popup and clickFirstButton(popup, { "claim", "yes", "ok", "redeem" }) then return true end
+    return uiAction("ClaimDailyReward")
+end
+
+local AttackWords = { "attack", "hitbox", "slash", "shockwave", "projectile", "explosion", "beam", "aoe", "damage", "danger", "strike" }
+local ThreatIgnore = { "spawner", "portal", "zone", "pad", "location", "arena", "safe", "flag", "currency", "coin", "egg", "gem" }
+local threats = setmetatable({}, { __mode = "k" })
+
+local function markThreat(inst)
+    if not inst:IsA("BasePart") or isCharacterDescendant(inst) then return end
+    local node, depth = inst, 0
+    while node and node ~= workspace and depth < 3 do
+        local lower = string.lower(node.Name)
+        if matchesAny(lower, { "currency", "coin", "flag", "egg", "terrain", "base" }) then return end
+        if matchesAny(lower, AttackWords) and not matchesAny(lower, ThreatIgnore) then
+            threats[inst] = true
+            return
+        end
+        node = node.Parent
+        depth = depth + 1
+    end
+end
+
+for _, d in ipairs(workspace:GetDescendants()) do
+    if d:IsA("BasePart") then markThreat(d) end
+end
+workspace.DescendantAdded:Connect(function(d)
+    if d:IsA("BasePart") then markThreat(d) end
+end)
+
+do
+    local h = getHumanoid()
+    if h then baseSpeed = h.WalkSpeed end
+end
+
+local function applySpeed()
+    local humanoid = getHumanoid()
+    if not humanoid then return end
+    humanoid.WalkSpeed = Flags.WalkSpeed and Config.WalkSpeed or baseSpeed
+end
+
+
+local FX_CLASSES = {
+    ParticleEmitter = true, Smoke = true, Fire = true, Sparkles = true, Trail = true, Beam = true,
+}
+local FpsState = {
+    savedFx = setmetatable({}, { __mode = "k" }),
+    addedConn = nil,
+    prevShadows = nil,
+    prevQuality = nil,
+}
+
+local function disableFx(inst)
+    if not FX_CLASSES[inst.ClassName] then return end
+    if not inst.Enabled then return end
+    FpsState.savedFx[inst] = true
+    inst.Enabled = false
+end
+
+local function enableFpsBoost()
+    if FpsState.prevShadows == nil then FpsState.prevShadows = Lighting.GlobalShadows end
+    Lighting.GlobalShadows = false
+    if FpsState.prevQuality == nil then
+        pcall(function() FpsState.prevQuality = settings().Rendering.QualityLevel end)
+    end
+    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+    for _, d in ipairs(workspace:GetDescendants()) do disableFx(d) end
+    if not FpsState.addedConn then
+        FpsState.addedConn = workspace.DescendantAdded:Connect(disableFx)
+    end
+end
+
+local function disableFpsBoost()
+    if FpsState.addedConn then
+        FpsState.addedConn:Disconnect()
+        FpsState.addedConn = nil
+    end
+    for inst in pairs(FpsState.savedFx) do
+        if inst.Parent then pcall(function() inst.Enabled = true end) end
+    end
+    FpsState.savedFx = setmetatable({}, { __mode = "k" })
+    if FpsState.prevShadows ~= nil then
+        Lighting.GlobalShadows = FpsState.prevShadows
+        FpsState.prevShadows = nil
+    end
+    if FpsState.prevQuality ~= nil then
+        pcall(function() settings().Rendering.QualityLevel = FpsState.prevQuality end)
+        FpsState.prevQuality = nil
+    end
+end
+
+local function redeemCode(code)
+    if not code or code == "" then return false, "Enter a code first." end
+    if CheckCode then
+        local ok, err = pcall(function() CheckCode:InvokeServer(code) end)
+        if ok then return true, "Code sent." end
+        return false, "CheckCode failed: " .. tostring(err)
+    end
+    if uiAction("RedeemCode", code) then return true, "Code sent." end
+    return false, "CheckCode not found."
+end
+
+local function currencySnapshot()
+    local parts = {}
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    if ls then
+        for _, c in ipairs(ls:GetChildren()) do
+            if c:IsA("ValueBase") then parts[#parts + 1] = c.Name .. "=" .. tostring(c.Value) end
+        end
+    end
+    pcall(function()
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        local mc = ps and ps:FindFirstChild("MainClient")
+        local dm = mc and mc:FindFirstChild("ClientDataManager")
+        if dm then
+            local data = require(dm)
+            if type(data) == "table" and type(data.Data) == "table" then
+                for _, k in ipairs({ "Coins", "Crowns", "Strength", "Gems", "Shards", "Cash" }) do
+                    if data.Data[k] ~= nil then parts[#parts + 1] = "Data." .. k .. "=" .. tostring(data.Data[k]) end
+                end
+            end
+        end
+    end)
+    return #parts > 0 and table.concat(parts, " | ") or "n/a"
+end
+
+local function saveReport()
+    if type(writefile) ~= "function" then return false, "writefile unavailable" end
+    if type(makefolder) == "function" then pcall(makefolder, CONFIG_FOLDER) end
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("=== DREINN HUB REPORT v" .. HUB_VERSION .. " ===")
+    add("Date: " .. os.date("%Y-%m-%d %H:%M:%S"))
+    add("PlaceId: " .. tostring(game.PlaceId) .. " | JobId: " .. tostring(game.JobId))
+    add("Player: " .. LocalPlayer.Name .. " | Class: " .. readClass() .. " | Strength: " .. readStrength())
+    add("Currency: " .. currencySnapshot())
+    add("")
+    add("[Active flags]")
+    local keys = {}
+    for k in pairs(Flags) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for _, k in ipairs(keys) do add("  " .. k .. " = " .. tostring(Flags[k])) end
+    add("")
+    add("[Remote refs]")
+    for _, pair in ipairs({
+        { "SwingSaber", SwingSaber }, { "SellStrength", SellStrength },
+        { "CollectCurrencyPickup", CollectCurrencyPickup }, { "UIAction", UIAction },
+        { "CheckCode", CheckCode }, { "RequestClientData", RequestClientData },
+        { "UpdateClientData", UpdateClientData },
+    }) do
+        add("  " .. pair[1] .. " = " .. (pair[2] and tostring(pair[2]:GetFullName()) or "nil"))
+    end
+    add("")
+    add("[Locations]")
+    local locs = locations()
+    if locs then
+        for _, c in ipairs(locs:GetChildren()) do add("  " .. c.ClassName .. ": " .. c.Name) end
+    else
+        add("  Locations not loaded")
+    end
+    add("")
+    add("[RegionsLoaded]")
+    local rl = regionsLoaded()
+    if rl then
+        for _, c in ipairs(rl:GetChildren()) do add("  " .. c.ClassName .. ": " .. c.Name) end
+    else
+        add("  (none)")
+    end
+    local outPath = CONFIG_FOLDER .. "/hub_report.txt"
+    local ok = pcall(writefile, outPath, table.concat(lines, "\n"))
+    if not ok then
+        outPath = "DreinnHub_hub_report.txt"
+        ok = pcall(writefile, outPath, table.concat(lines, "\n"))
+    end
+    if not ok then return false, "writefile error" end
+    return true, outPath
+end
+
+local palette = {
+    background = Color3.fromRGB(39, 40, 46),
+    rail = Color3.fromRGB(45, 46, 52),
+    header = Color3.fromRGB(49, 50, 56),
+    card = Color3.fromRGB(55, 56, 63),
+    selected = Color3.fromRGB(62, 64, 72),
+    line = Color3.fromRGB(73, 75, 84),
+    text = Color3.fromRGB(244, 245, 249),
+    soft = Color3.fromRGB(198, 200, 209),
+    dim = Color3.fromRGB(152, 155, 169),
+    accent = Color3.fromRGB(96, 205, 255),
+    ink = Color3.fromRGB(19, 31, 41),
+}
+
+local function make(class, parent, name, props)
+    local object = Instance.new(class)
+    object.Name = name
+    for key, value in pairs(props) do object[key] = value end
+    object.Parent = parent
+    return object
+end
+
+local function round(object, radius)
+    make("UICorner", object, "Corners", { CornerRadius = UDim.new(0, radius) })
+end
+
+local function box(parent, name, x, y, w, h, color, radius, class)
+    local object = make(class or "Frame", parent, name, {
+        Size = UDim2.fromOffset(w, h), Position = UDim2.fromOffset(x, y),
+        BackgroundColor3 = color or palette.background, BackgroundTransparency = color and 0 or 1,
+        BorderSizePixel = 0,
+    })
+    if radius then round(object, radius) end
+    return object
+end
+
+local function label(parent, name, text, x, y, w, h, size, color, bold, alignment)
+    local object = box(parent, name, x, y, w, h, nil, nil, "TextLabel")
+    object.Text = text
+    object.TextSize = size
+    object.TextColor3 = color or palette.text
+    object.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+    object.TextXAlignment = alignment or Enum.TextXAlignment.Left
+    return object
+end
+
+local function button(parent, name, x, y, w, h, color)
+    local object = box(parent, name, x, y, w, h, color, 7, "TextButton")
+    object.Text = ""
+    object.AutoButtonColor = true
+    return object
+end
+
+local icons = {
+    Home = { { 1, 8, 9, 1, 17, 8 }, { 3, 7, 3, 16, 7, 16, 7, 11, 11, 11, 11, 16, 15, 16, 15, 7 } },
+    Farm = { { 10, 1, 3, 10, 9, 10, 8, 17, 15, 7, 9, 7, 10, 1 } },
+    Dungeon = { { 2, 16, 2, 8, 4, 4, 7, 2, 11, 2, 14, 4, 16, 8, 16, 16, 2, 16 }, { 6, 16, 6, 9, 7, 7, 9, 6, 11, 7, 12, 9, 12, 16 } },
+    Upgrades = { { 2, 9, 9, 2, 16, 9 }, { 2, 16, 9, 9, 16, 16 } },
+    Pets = { { 2, 12, 3, 3, 7, 6, 11, 6, 15, 3, 16, 12, 13, 16, 5, 16, 2, 12 }, { 6, 10, 6, 11 }, { 12, 10, 12, 11 } },
+    Rewards = { { 2, 9, 2, 16, 16, 16, 16, 9 }, { 1, 6, 17, 6, 17, 9, 1, 9, 1, 6 }, { 9, 16, 9, 6, 5, 5, 4, 3, 6, 1, 9, 6, 12, 1, 14, 3, 13, 5, 9, 6 } },
+    Player = { { 6, 5, 7, 2, 11, 2, 12, 5, 11, 8, 7, 8, 6, 5 }, { 2, 16, 3, 13, 6, 11, 12, 11, 15, 13, 16, 16 } },
+    Settings = { { 1, 5, 5, 5 }, { 9, 5, 17, 5 }, { 5, 3, 9, 3, 9, 7, 5, 7, 5, 3 }, { 1, 13, 10, 13 }, { 14, 13, 17, 13 }, { 10, 11, 14, 11, 14, 15, 10, 15, 10, 11 } },
+    Minimize = { { 3, 10, 15, 10 } },
+    Maximize = { { 3, 3, 15, 3, 15, 15, 3, 15, 3, 3 } },
+    Close = { { 4, 4, 14, 14 }, { 4, 14, 14, 4 } },
+}
+
+local function icon(parent, key, x, y, color)
+    local group = box(parent, "Icon", x, y, 18, 18)
+    for _, points in ipairs(icons[key]) do
+        for n = 1, #points - 2, 2 do
+            local x1, y1, x2, y2 = points[n], points[n + 1], points[n + 2], points[n + 3]
+            local dx, dy = x2 - x1, y2 - y1
+            local line = box(group, "Line", (x1 + x2) / 2, (y1 + y2) / 2,
+                math.sqrt(dx * dx + dy * dy) + 1, 1.6, color, 1)
+            line.AnchorPoint = Vector2.new(0.5, 0.5)
+            line.Rotation = math.deg(math.atan2(dy, dx))
+        end
+    end
+    return group
+end
+
+local width, height = 610, 458
+local old = playerGui:FindFirstChild("DreinnHubUI")
+if old then old:Destroy() end
+gui = make("ScreenGui", playerGui, "DreinnHubUI", {
+    ResetOnSpawn = false, DisplayOrder = 50, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+local viewport = box(gui, "Viewport", 0, 0, 0, 0)
+viewport.Size = UDim2.fromScale(1, 1)
+panel = box(viewport, "Panel", 0, 0, width, height, palette.background, 10)
+panel.AnchorPoint = Vector2.new(0.5, 0.5)
+panel.Position = UDim2.fromScale(0.5, 0.5)
+make("UIStroke", panel, "Border", { Color = palette.line, Thickness = 1 })
+local scaling = make("UIScale", panel, "Scale", { Scale = 1 })
+local expanded = false
+local positionedByUser = false
+local function clampPanelToViewport()
+    local vpPos, vpSize = viewport.AbsolutePosition, viewport.AbsoluteSize
+    if vpSize.X < 1 or vpSize.Y < 1 then return end
+    local sz = panel.AbsoluteSize
+    local x = panel.AbsolutePosition.X
+    local y = panel.AbsolutePosition.Y
+    local cx = math.clamp(x, vpPos.X, math.max(vpPos.X, vpPos.X + vpSize.X - sz.X))
+    local cy = math.clamp(y, vpPos.Y, math.max(vpPos.Y, vpPos.Y + vpSize.Y - sz.Y))
+    if math.abs(cx - x) > 0.5 or math.abs(cy - y) > 0.5 then
+        panel.Position = UDim2.fromOffset(cx - vpPos.X, cy - vpPos.Y)
+    end
+end
+local function fit()
+    local area = viewport.AbsoluteSize
+    if area.X < 1 or area.Y < 1 then return end
+    local scale = math.min((area.X - 18) / width, (area.Y - 18) / height)
+    scaling.Scale = math.max(0.1, expanded and scale or math.min(1, scale))
+    if positionedByUser then clampPanelToViewport() end
+end
+viewport:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+fit()
+
+local header = box(panel, "Header", 0, 0, width, 44, palette.header, 10)
+box(header, "Fill", 0, 30, width, 14, palette.header)
+box(header, "Edge", 0, 43, width, 1, palette.line)
+box(header, "Mark", 17, 14, 4, 16, palette.accent, 2)
+label(header, "Brand", HUB_NAME, 31, 0, 92, 43, 15, palette.text, true)
+label(header, "Title", "Saber Simulator", 129, 0, 160, 43, 13, palette.soft)
+
+local launcher = button(viewport, "Reopen", 14, 14, 142, 40, palette.header)
+make("UIStroke", launcher, "Border", { Color = palette.accent, Thickness = 1 })
+box(launcher, "Mark", 14, 12, 4, 16, palette.accent, 2)
+label(launcher, "Title", HUB_NAME, 25, 0, 108, 40, 14, palette.accent, true)
+launcher.Visible = false
+
+local function showPanel(on)
+    panel.Visible = on
+    launcher.Visible = not on
+end
+launcher.Activated:Connect(function() showPanel(true) end)
+
+local function windowControl(name, x, callback)
+    local control = button(header, name, x, 4, 37, 35, palette.rail)
+    icon(control, name, 10, 8, palette.soft)
+    control.Activated:Connect(callback)
+end
+windowControl("Minimize", 489, function() showPanel(false) end)
+windowControl("Maximize", 527, function() expanded = not expanded fit() end)
+windowControl("Close", 565, function() gui:Destroy() end)
+
+local sidebar = box(panel, "Sidebar", 0, 44, 174, 414, palette.rail, 10)
+box(sidebar, "FillTop", 0, 0, 174, 10, palette.rail)
+box(sidebar, "FillRight", 162, 0, 12, 414, palette.rail)
+box(sidebar, "Divider", 173, 0, 1, 414, palette.line)
+box(sidebar, "Divider", 16, 60, 141, 1, palette.line)
+box(sidebar, "Divider", 16, 306, 141, 1, palette.line)
+
+local pages = {}
+local function selectPage(selected)
+    for _, item in ipairs(pages) do
+        local active = item == selected
+        item.page.Visible = active
+        item.tab.BackgroundColor3 = active and palette.selected or palette.rail
+        item.marker.Visible = active
+        item.title.TextColor3 = active and palette.text or palette.soft
+        for _, line in ipairs(item.icon:GetChildren()) do
+            line.BackgroundColor3 = active and palette.accent or palette.soft
+        end
+    end
+end
+
+local DEFAULT_LAYOUT = { top = 46, step = 48, h = 44 }
+local function tab(key, title, y, layout)
+    local link = button(sidebar, key, 9, y, 155, 41, palette.rail)
+    local page = box(panel, key, 194, 60, 396, 376)
+    label(page, "Heading", title, 0, 0, 396, 37, 24, palette.text, true)
+    local item = {
+        page = page, tab = link,
+        title = label(link, "Title", title, 43, 0, 111, 41, 14, palette.soft),
+        marker = box(link, "Marker", 0, 10, 3, 21, palette.accent, 2),
+        icon = icon(link, key, 13, 11, palette.soft),
+        layout = layout or DEFAULT_LAYOUT,
+    }
+    table.insert(pages, item)
+    link.Activated:Connect(function() selectPage(item) end)
+    return item
+end
+
+local home = tab("Home", "Home", 10)
+local farm = tab("Farm", "Auto Farm", 71)
+local dungeon = tab("Dungeon", "Auto Dungeon", 117)
+local upgrades = tab("Upgrades", "Upgrades", 163)
+local pets = tab("Pets", "Auto Hatch Pets", 209, { top = 38, step = 36, h = 32 })
+local rewards = tab("Rewards", "Rewards", 255)
+local player = tab("Player", "Player", 317)
+local settings = tab("Settings", "Settings", 363)
+
+local function row(item, index, name, title, clickable)
+    local L = item.layout
+    local y = L.top + (index - 1) * L.step
+    local card
+    if clickable then
+        card = button(item.page, name, 0, y, 396, L.h, palette.card)
+    else
+        card = box(item.page, name, 0, y, 396, L.h, palette.card, 7)
+    end
+    label(card, "Title", title, 15, 0, 234, L.h, 14, palette.text)
+    return card
+end
+
+local function valueLabel(card, text)
+    return label(card, "Value", text, 200, 0, 180, card.Size.Y.Offset, 14, palette.accent, false, Enum.TextXAlignment.Right)
+end
+
+local switches, resetters = {}, {}
+
+updateCount = function()
+    local total = 0
+    for _, on in ipairs(switches) do if on then total = total + 1 end end
+    if switchesReadout then switchesReadout.Text = tostring(total) .. " / " .. tostring(#switches) end
+end
+
+local function toggle(item, index, title, initial, onChange)
+    local card = row(item, index, "Switch" .. index, title, true)
+    local h = item.layout.h
+    local track = box(card, "Track", 337, math.floor((h - 22) / 2), 43, 22, palette.line, 11)
+    local thumb = box(track, "Thumb", 3, 3, 16, 16, palette.soft, 8)
+    local id = #switches + 1
+    local function paint(on, fire)
+        switches[id] = on
+        track.BackgroundColor3 = on and palette.accent or palette.line
+        thumb.BackgroundColor3 = on and palette.ink or palette.soft
+        thumb.Position = UDim2.fromOffset(on and 24 or 3, 3)
+        updateCount()
+        if fire and onChange then pcall(onChange, on) end
+    end
+    card.Activated:Connect(function() paint(not switches[id], true) end)
+    table.insert(resetters, function() paint(initial == true, true) end)
+    paint(initial == true, false)
+    return card
+end
+
+local drag
+local function slider(item, index, title, low, high, step, initial, onChange, format)
+    local card = row(item, index, "Slider" .. index, title)
+    local readout = valueLabel(card, "")
+    local h = item.layout.h
+    local hit = button(card, "Range", 142, 2, 166, h - 4, nil)
+    local barY = math.floor((h - 4) / 2) - 2
+    local track = box(hit, "Bar", 8, barY, 150, 4, palette.line, 2)
+    local fill = box(track, "Fill", 0, 0, 0, 4, palette.accent, 2)
+    local thumb = box(track, "Thumb", 0, 2, 14, 14, palette.accent, 7)
+    thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    local function set(value, fire)
+        value = math.clamp(low + math.floor((value - low) / step + 0.5) * step, low, high)
+        local ratio = (value - low) / math.max(0.0001, high - low)
+        readout.Text = string.format(format or "%.0f", value)
+        fill.Size = UDim2.new(ratio, 0, 1, 0)
+        thumb.Position = UDim2.fromScale(ratio, 0.5)
+        if fire and onChange then pcall(onChange, value) end
+        return value
+    end
+    local function move(x)
+        local ratio = (x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X)
+        set(low + math.clamp(ratio, 0, 1) * (high - low), true)
+    end
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            drag = { input = input, move = move }
+            move(input.Position.X)
+        end
+    end)
+    table.insert(resetters, function() set(initial, true) end)
+    set(initial, false)
+end
+
+local function cycle(item, index, title, values, initialIndex, onChange)
+    local card = row(item, index, "Cycle" .. index, title, true)
+    local readout = valueLabel(card, "")
+    local state = { index = math.clamp(initialIndex or 1, 1, math.max(1, #values)) }
+    local function paint(i, fire)
+        if #values == 0 then readout.Text = "-"; return end
+        state.index = ((i - 1) % #values) + 1
+        readout.Text = tostring(values[state.index])
+        if fire and onChange then pcall(onChange, state.index, values[state.index]) end
+    end
+    card.Activated:Connect(function() paint(state.index + 1, true) end)
+    table.insert(resetters, function() paint(initialIndex or 1, true) end)
+    paint(state.index, false)
+    return {
+        refresh = function(i) paint(i or state.index, false) end,
+        get = function() return state.index, values[state.index] end,
+    }
+end
+
+local function actionRow(item, index, title, actionText, callback)
+    local card = row(item, index, "Action" .. index, title, true)
+    valueLabel(card, actionText)
+    card.Activated:Connect(function() pcall(callback) end)
+    return card
+end
+
+local displayName = (LocalPlayer.DisplayName ~= "" and LocalPlayer.DisplayName) or LocalPlayer.Name
+home.page.Heading.Text = "Welcome, " .. displayName .. "!"
+label(home.page, "Greeting", "Dreinn Hub is loaded and ready. Pick a section on the left.", 0, 54, 396, 28, 15, palette.soft)
+label(home.page, "SubGreeting", "Saber Simulator  |  v" .. HUB_VERSION, 0, 86, 396, 24, 13, palette.dim)
+homeStatus = label(home.page, "Status", "Status: ready", 0, 122, 396, 24, 14, palette.accent)
+
+toggle(farm, 1, "Auto Farm", false, function(on) Flags.AutoFarm = on end)
+toggle(farm, 2, "Auto Collect Coins", false, function(on) Flags.AutoCollectCoins = on end)
+toggle(farm, 3, "Auto Sell", false, function(on) Flags.AutoSell = on end)
+slider(farm, 4, "Sell Delay", 0.5, 10, 0.1, 2.5, function(v) Config.AutoSellDelay = v end, "%.1f s")
+slider(farm, 5, "Sell Min Strength", 0, 100000, 1000, 0, function(v) Config.AutoSellThreshold = v end, "%.0f")
+toggle(farm, 6, "Auto Capture Flags", false, function(on) Flags.AutoCaptureFlags = on end)
+
+toggle(dungeon, 1, "Auto Dungeon", false, function(on) Flags.AutoDungeon = on end)
+toggle(dungeon, 2, "Dodge Boss Attacks", false, function(on) Flags.DodgeBossAttacks = on end)
+
+toggle(upgrades, 1, "Auto Rank Up", false, function(on) Flags.AutoRankUp = on end)
+toggle(upgrades, 2, "Auto Buy Upgrades", false, function(on) Flags.AutoBuyUpgrades = on end)
+
+toggle(pets, 1, "Auto Hatch Pets", false, function(on)
+    Flags.AutoHatchPets = on
+    if on then
+        HatchState.lastScan = 0
+        HatchState.lastHatch = 0
+        HatchState.modeApplied = false
+    end
+end)
+eggCycle = cycle(pets, 2, "Egg", HatchState.eggs, 1, function(i)
+    Config.EggIndex = i
+    Config.EggName = HatchState.eggs[i]
+end)
+cycle(pets, 4, "Open Mode", { "Auto", "Open 1", "Open 3" }, 1, function(i, value)
+    Config.OpenMode = value
+    applyHatchMode()
+    HatchState.modeApplied = true
+end)
+local eggNameRow = row(pets, 3, "EggNameRow", "Egg Name", false)
+local eggNameInput = box(eggNameRow, "Input", 112, 3, 168, 26, palette.background, 5, "TextBox")
+eggNameInput.Text, eggNameInput.PlaceholderText = "", "e.g. HJ Egg"
+eggNameInput.TextColor3, eggNameInput.PlaceholderColor3 = palette.text, palette.dim
+eggNameInput.ClearTextOnFocus, eggNameInput.TextSize, eggNameInput.Font = false, 13, Enum.Font.Gotham
+eggNameInput.ClipsDescendants = true
+local eggApply = button(eggNameRow, "Apply", 286, 3, 96, 26, palette.accent)
+label(eggApply, "Title", "Apply", 0, 0, 96, 26, 13, palette.ink, true, Enum.TextXAlignment.Center)
+eggApply.Activated:Connect(function()
+    local name = eggNameInput.Text:match("^%s*(.-)%s*$")
+    if name == "" then return end
+    Config.EggName = name
+    HatchState.lastScan = 0
+    refreshHatchState(true)
+    HatchState.modeApplied = false
+    HatchState.lastHatch = 0
+end)
+slider(pets, 5, "Hatch Delay", 0.1, 5, 0.1, 0.5, function(v) Config.HatchDelay = v end, "%.1f s")
+toggle(pets, 6, "Auto Craft", false, function(on)
+    Flags.AutoCraft = on
+    clickHatchOption("AutoCraft")
+end)
+toggle(pets, 7, "Auto Delete", false, function(on)
+    Flags.AutoDelete = on
+    clickHatchOption("AutoDelete")
+end)
+toggle(pets, 8, "Hatch Again", true, function(on) Flags.HatchAgain = on end)
+toggle(pets, 9, "Next Egg", false, function(on) Flags.NextEgg = on end)
+
+toggle(rewards, 1, "Claim Rewards", false, function(on) Flags.ClaimRewards = on end)
+local codeRow = row(rewards, 2, "CodeRow", "Redeem Code", false)
+local code = box(codeRow, "Input", 120, 5, 154, 34, palette.background, 5, "TextBox")
+code.Text, code.PlaceholderText = "", "Enter code"
+code.TextColor3, code.PlaceholderColor3 = palette.text, palette.dim
+code.ClearTextOnFocus, code.TextSize, code.Font = false, 14, Enum.Font.Gotham
+code.ClipsDescendants = true
+local redeem = button(codeRow, "Redeem", 282, 5, 100, 34, palette.accent)
+label(redeem, "Title", "Redeem", 0, 0, 100, 34, 14, palette.ink, true, Enum.TextXAlignment.Center)
+local notice = label(rewards.page, "Message", "", 0, 150, 396, 30, 14, palette.soft)
+redeem.Activated:Connect(function()
+    local ok, message = redeemCode(code.Text)
+    notice.TextColor3 = ok and palette.accent or palette.soft
+    notice.Text = message or ""
+end)
+code:GetPropertyChangedSignal("Text"):Connect(function() notice.Text = "" end)
+
+toggle(player, 1, "Walk Speed", false, function(on) Flags.WalkSpeed = on; applySpeed() end)
+slider(player, 2, "Walk Speed Value", 8, 400, 1, 16, function(v) Config.WalkSpeed = v; if Flags.WalkSpeed then applySpeed() end end, "%.0f")
+toggle(player, 3, "Infinite Jump", false, function(on) Flags.InfiniteJump = on end)
+bindCharacter(function(humanoid)
+    if humanoid then
+        if not Flags.WalkSpeed then baseSpeed = humanoid.WalkSpeed end
+        applySpeed()
+    end
+end)
+
+toggle(settings, 1, "FPS Boost", false, function(on)
+    Flags.FpsBoost = on
+    if on then enableFpsBoost() else disableFpsBoost() end
+end)
+actionRow(settings, 2, "Save Diagnostics", "Save", function()
+    local ok, result = saveReport()
+    if homeStatus then homeStatus.Text = ok and "Report saved" or "Report failed" end
+    if ok then
+        print("[DreinnHub] report saved: " .. tostring(result))
+    else
+        warn("[DreinnHub] report failed: " .. tostring(result))
+    end
+end)
+actionRow(settings, 3, "Reset Menu", "Reset", function()
+    for _, restore in ipairs(resetters) do restore() end
+    code.Text, notice.Text = "", ""
+    expanded = false
+    fit()
+end)
+actionRow(settings, 4, "Unload Hub", "Unload", function() unload() end)
+
+homeStatus = homeStatus or home.page:FindFirstChild("Status", true)
+selectPage(farm)
+
+local connections = {}
+local function listen(event, fn)
+    table.insert(connections, event:Connect(fn))
+end
+
+local function isWindowButton(inst)
+    local node = inst
+    while node and node ~= header do
+        local n = node.Name
+        if n == "Minimize" or n == "Maximize" or n == "Close" then return true end
+        node = node.Parent
+    end
+    return false
+end
+
+header.Active = true
+
+local MOUSE_TYPES = {
+    [Enum.UserInputType.MouseButton1] = true,
+    [Enum.UserInputType.MouseMovement] = true,
+    [Enum.UserInputType.Touch] = true,
+}
+
+local function pointerPos(inputType, input)
+    if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.MouseMovement then
+        local ok, loc = pcall(function() return UserInputService:GetMouseLocation() end)
+        if ok and loc then return loc end
+    end
+    if input then return Vector2.new(input.Position.X, input.Position.Y) end
+    return Vector2.new(0, 0)
+end
+
+header.InputBegan:Connect(function(input)
+    local it = input.UserInputType
+    if it ~= Enum.UserInputType.MouseButton1 and it ~= Enum.UserInputType.Touch then return end
+    local target = input.Target
+    if target and isWindowButton(target) then return end
+    panelDrag = {
+        inputType = it,
+        startMouse = pointerPos(it, input),
+        startPos = Vector2.new(panel.AbsolutePosition.X, panel.AbsolutePosition.Y),
+    }
+end)
+
+listen(UserInputService.InputChanged, function(input)
+    if panelDrag then
+        local it = input.UserInputType
+        local cur = nil
+        if panelDrag.inputType == Enum.UserInputType.MouseButton1 then
+            if it == Enum.UserInputType.MouseMovement then cur = pointerPos(it, input) end
+        elseif it == Enum.UserInputType.Touch then
+            cur = pointerPos(it, input)
+        end
+        if cur then
+            local vpPos, vpSize = viewport.AbsolutePosition, viewport.AbsoluteSize
+            local sz = panel.AbsoluteSize
+            local scale = math.max(0.01, scaling.Scale)
+            local nx = panelDrag.startPos.X + (cur.X - panelDrag.startMouse.X) / scale
+            local ny = panelDrag.startPos.Y + (cur.Y - panelDrag.startMouse.Y) / scale
+            nx = math.clamp(nx, vpPos.X, math.max(vpPos.X, vpPos.X + vpSize.X - sz.X))
+            ny = math.clamp(ny, vpPos.Y, math.max(vpPos.Y, vpPos.Y + vpSize.Y - sz.Y))
+            panel.Position = UDim2.fromOffset(nx - vpPos.X, ny - vpPos.Y)
+            positionedByUser = true
+            return
+        end
+    end
+    if not drag then return end
+    if input == drag.input or (drag.input.UserInputType == Enum.UserInputType.MouseButton1
+        and input.UserInputType == Enum.UserInputType.MouseMovement) then
+        drag.move(pointerPos(input.UserInputType, input).X)
+    end
+end)
+listen(UserInputService.InputEnded, function(input)
+    if panelDrag and (input.UserInputType == panelDrag.inputType
+        or (panelDrag.inputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1)
+        or (panelDrag.inputType == Enum.UserInputType.Touch and input.UserInputType == Enum.UserInputType.Touch)) then
+        panelDrag = nil
+    end
+    if drag and (input == drag.input or
+        (input.UserInputType == Enum.UserInputType.MouseButton1 and drag.input.UserInputType == input.UserInputType)) then
+        drag = nil
+    end
+end)
+listen(UserInputService.WindowFocusReleased, function()
+    drag = nil
+    panelDrag = nil
+end)
+listen(UserInputService.InputBegan, function(input, processed)
+    if not processed and input.KeyCode == Enum.KeyCode.RightControl then showPanel(not panel.Visible) end
+end)
+listen(UserInputService.JumpRequest, function()
+    if not Flags.InfiniteJump then return end
+    local humanoid = getHumanoid()
+    if humanoid then humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+gui.Destroying:Connect(function()
+    alive = false
+    for _, connection in ipairs(connections) do connection:Disconnect() end
+    for _, connection in ipairs(extraConnections) do connection:Disconnect() end
+    drag = nil
+    panelDrag = nil
+    disableFpsBoost()
+    Flags.WalkSpeed = false
+    applySpeed()
+end)
+
+unload = function()
+    if not alive then return end
+    for k in pairs(Flags) do
+        if type(Flags[k]) == "boolean" then Flags[k] = false end
+    end
+    alive = false
+    for _, connection in ipairs(connections) do connection:Disconnect() end
+    for _, connection in ipairs(extraConnections) do connection:Disconnect() end
+    drag = nil
+    panelDrag = nil
+    disableFpsBoost()
+    applySpeed()
+    if gui then pcall(function() gui:Destroy() end) end
+end
+
+if type(getgenv) == "function" then
+    pcall(function() getgenv().DreinnHubUnload = unload end)
+end
+
+startLoop(0.12, function()
+    if Flags.AutoFarm then swingOnce() end
+end)
+
+startLoop(0.18, function()
+    if Flags.AutoFarm or Flags.AutoCollectCoins then
+        local got = collectCoinsTick()
+        if not got and Flags.AutoCollectCoins and not Flags.AutoFarm then
+            standOnCoinFloor()
+        end
+    end
+end)
+
+startLoop(0.25, function()
+    if not Flags.AutoSell then return end
+    local now = os.clock()
+    if now - lastAutoSell < Config.AutoSellDelay then return end
+    if Config.AutoSellThreshold > 0 and readStrengthNumber() < Config.AutoSellThreshold then return end
+    if sellNow() then lastAutoSell = now end
+end)
+
+startLoop(2.0, function()
+    if Flags.AutoRankUp then rankUpOnce() end
+end)
+
+startLoop(2.5, function()
+    if Flags.AutoBuyUpgrades then buyUpgrades() end
+end)
+
+startLoop(0.4, function()
+    if Flags.AutoCaptureFlags then captureFlags() end
+end)
+
+startLoop(1.0, function()
+    if Flags.AutoDungeon then enterDungeon() end
+end)
+
+startLoop(0.35, function()
+    if Flags.AutoHatchPets then hatchNow() end
+end)
+
+startLoop(2.5, function()
+    if Flags.ClaimRewards then claimRewards() end
+end)
+
+startLoop(0.5, function()
+    if not Flags.WalkSpeed then return end
+    local humanoid = getHumanoid()
+    if humanoid and math.abs(humanoid.WalkSpeed - Config.WalkSpeed) > 0.01 then
+        humanoid.WalkSpeed = Config.WalkSpeed
+    end
+end)
+
+local lastDodgeAt = 0
+task.spawn(function()
+    while alive do
+        RunService.RenderStepped:Wait()
+        if Flags.DodgeBossAttacks then
+            local now = os.clock()
+            if now - lastDodgeAt >= 0.08 then
+                local root = getRoot()
+                if root then
+                    local pos = root.Position
+                    for part in pairs(threats) do
+                        if part.Parent and part:IsDescendantOf(workspace) then
+                            local ok, partPos = pcall(function() return part.Position end)
+                            if ok and partPos then
+                                local delta = pos - partPos
+                                local dist = delta.Magnitude
+                                if dist < 24 then
+                                    if dist < 0.1 then delta = Vector3.new(0, 0, 1); dist = 1 end
+                                    local target = pos + (delta / dist) * 20 + Vector3.new(0, 4, 0)
+                                    pcall(function() root.CFrame = CFrame.new(target) end)
+                                    lastDodgeAt = now
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+refreshHatchState(true)
+selectPage(farm)
